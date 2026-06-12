@@ -32,6 +32,47 @@ public sealed unsafe class World3DCandidateResolverTests
         Assert.Equal(searchBase + 0x1234, analysisAddress);
     }
 
+    [Fact]
+    public void IsLikelyThunkEntry_AcceptsAlignedAddressAfterPadding()
+    {
+        Span<byte> bytes = stackalloc byte[0x30];
+        bytes.Fill(0xCC);
+
+        Assert.True(World3DCandidateResolver.IsLikelyThunkEntry(bytes, thunkOffset: 0x20));
+    }
+
+    [Fact]
+    public void IsLikelyThunkEntry_AcceptsAlignedAddressAfterMultiByteNopPadding()
+    {
+        Span<byte> bytes = stackalloc byte[0x30];
+        bytes.Fill(0x48);
+        ReadOnlySpan<byte> nopPadding = [0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00];
+        nopPadding.CopyTo(bytes[0x18..0x20]);
+
+        Assert.True(World3DCandidateResolver.IsLikelyThunkEntry(bytes, thunkOffset: 0x20));
+    }
+
+    [Fact]
+    public void IsLikelyThunkEntry_RejectsUnalignedInteriorInstruction()
+    {
+        Span<byte> bytes = stackalloc byte[0x30];
+        bytes.Fill(0xCC);
+        bytes[0x15] = 0x4C;
+        bytes[0x16] = 0x8B;
+        bytes[0x17] = 0xC2;
+
+        Assert.False(World3DCandidateResolver.IsLikelyThunkEntry(bytes, thunkOffset: 0x1B));
+    }
+
+    [Fact]
+    public void IsLikelyThunkEntry_RejectsAlignedOffsetWithoutPadding()
+    {
+        Span<byte> bytes = stackalloc byte[0x30];
+        bytes.Fill(0x48);
+
+        Assert.False(World3DCandidateResolver.IsLikelyThunkEntry(bytes, thunkOffset: 0x20));
+    }
+
     [Theory]
     [InlineData(nameof(World3DValidatorFacts.CallerOk))]
     [InlineData(nameof(World3DValidatorFacts.HasManagerGlobalRef))]
@@ -79,7 +120,7 @@ public sealed unsafe class World3DCandidateResolverTests
     }
 
     [Fact]
-    public void ChooseBestCandidate_RejectsDistinctTopAddressTieAsAmbiguous()
+    public void ChooseBestCandidate_RejectsDistinctValidTargetsAsAmbiguous()
     {
         var first = World3DCandidate.ValidForTests(bodyAddress: 0x2000);
         var second = World3DCandidate.ValidForTests(bodyAddress: 0x3000);
@@ -91,16 +132,28 @@ public sealed unsafe class World3DCandidateResolverTests
     }
 
     [Fact]
-    public void ChooseBestCandidate_QuarantinesScoreAtThreshold()
+    public void ChooseBestCandidate_ResolvesValidCandidateEvenWhenDiagnosticScoreIsLow()
     {
         var candidate = World3DCandidate.ValidForTests(
             bodyAddress: 0x2000,
-            scoreOverride: World3DSignatures.LocatorThreshold);
+            diagnosticScoreOverride: 0);
+
+        var decision = World3DCandidateResolver.ChooseBestCandidate([candidate]);
+
+        Assert.Equal(InstallState.Resolved, decision.State);
+        Assert.Equal(0x2000, decision.Address);
+    }
+
+    [Fact]
+    public void ChooseBestCandidate_QuarantinesWhenBodyAddressIsZero()
+    {
+        var candidate = World3DCandidate.ValidForTests(bodyAddress: 0);
 
         var decision = World3DCandidateResolver.ChooseBestCandidate([candidate]);
 
         Assert.Equal(InstallState.Quarantined, decision.State);
-        Assert.Equal(0, decision.Address);
+        Assert.Equal(DiagnosticCode.RuntimeValidationFailed, decision.DiagnosticCode);
+        Assert.Contains(nameof(World3DCandidate.BodyAddress), decision.Diagnostics);
     }
 
     [Fact]
@@ -177,18 +230,50 @@ public sealed unsafe class World3DCandidateResolverTests
     }
 
     [Fact]
-    public void ChooseBestCandidate_PrefersAlignedThunkEntryOverInteriorPatternMatch()
+    public void ChooseBestCandidate_RejectsInteriorPatternMatchEvenWhenMarkersLookValid()
     {
-        var actualTaskThunk = World3DCandidate.ValidForTests(bodyAddress: 0x2000);
         var interiorPatternMatch = World3DCandidate.ValidForTests(bodyAddress: 0x3000) with
         {
             ThunkAddress = 0x101B,
+            ThunkEntryOk = false,
         };
+        var actualTaskThunk = World3DCandidate.ValidForTests(bodyAddress: 0x2000);
 
-        var decision = World3DCandidateResolver.ChooseBestCandidate([actualTaskThunk, interiorPatternMatch]);
+        var decision = World3DCandidateResolver.ChooseBestCandidate([interiorPatternMatch, actualTaskThunk]);
 
         Assert.Equal(InstallState.Resolved, decision.State);
         Assert.Equal(0x2000, decision.Address);
+    }
+
+    [Fact]
+    public void ChooseBestCandidate_QuarantinesWhenOnlyInteriorPatternMatchesRemain()
+    {
+        var interiorPatternMatch = World3DCandidate.ValidForTests(bodyAddress: 0x3000) with
+        {
+            ThunkAddress = 0x101B,
+            ThunkEntryOk = false,
+        };
+
+        var decision = World3DCandidateResolver.ChooseBestCandidate([interiorPatternMatch]);
+
+        Assert.Equal(InstallState.Quarantined, decision.State);
+        Assert.Equal(DiagnosticCode.RuntimeValidationFailed, decision.DiagnosticCode);
+        Assert.Contains("ThunkEntryOk=False", decision.Diagnostics);
+    }
+
+    [Fact]
+    public void ChooseBestCandidate_RejectsMultipleDistinctValidThunkEntriesAsAmbiguous()
+    {
+        var first = World3DCandidate.ValidForTests(bodyAddress: 0x2000);
+        var second = World3DCandidate.ValidForTests(bodyAddress: 0x3000) with
+        {
+            ThunkAddress = 0x1020,
+        };
+
+        var decision = World3DCandidateResolver.ChooseBestCandidate([first, second]);
+
+        Assert.Equal(InstallState.Ambiguous, decision.State);
+        Assert.Equal(0, decision.Address);
     }
 
     [Fact]
