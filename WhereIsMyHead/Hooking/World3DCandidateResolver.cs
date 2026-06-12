@@ -44,6 +44,7 @@ internal readonly record struct World3DCandidate(
 {
     public int Score => this.ScoreOverride ??
         (this.ThunkPatternOk ? 2 : 0) +
+        (IsLikelyThunkEntry(this.ThunkAddress) ? 1 : 0) +
         (this.ManagerGlobalInModule ? 2 : 0) +
         (this.BodyInText ? 2 : 0) +
         (this.SizeOk ? 2 : 0) +
@@ -78,7 +79,10 @@ internal readonly record struct World3DCandidate(
             HasModelRenderer10AF8: true,
             HasTerrainRenderer29D40: true,
             HasMinusOneCompare: true,
-            ScoreOverride: scoreOverride ?? (scoreBonus == 0 ? null : 21 + scoreBonus));
+            ScoreOverride: scoreOverride ?? (scoreBonus == 0 ? null : 22 + scoreBonus));
+
+    public static bool IsLikelyThunkEntry(nint thunkAddress) =>
+        (thunkAddress & 0xF) == 0;
 }
 
 internal readonly record struct World3DResolverDecision(
@@ -283,16 +287,17 @@ internal static unsafe class World3DCandidateResolver
             facts.HasMinusOneCompare);
     }
 
-    private static World3DValidatorFacts CollectFacts(nint bodyAddress, nint textEnd, int estimatedSize, bool callerOk)
+    internal static World3DValidatorFacts CollectFacts(nint bodyAddress, nint textEnd, int estimatedSize, bool callerOk)
     {
         if (!callerOk)
             return default;
 
         var sizeOk = estimatedSize >= World3DSignatures.FunctionMinSize &&
                      estimatedSize <= World3DSignatures.FunctionMaxSize;
-        var scanSize = estimatedSize == 0 || estimatedSize > World3DSignatures.ValidationWindowBytes
-            ? World3DSignatures.ValidationWindowBytes
-            : estimatedSize;
+        var availableBytes = (long)(textEnd - bodyAddress);
+        var scanSize = availableBytes <= 0
+            ? 0
+            : (int)Math.Min(availableBytes, World3DSignatures.ValidationWindowBytes);
 
         if (!ContainsRange(bodyAddress, textEnd, bodyAddress, scanSize))
             return new(callerOk, sizeOk, true, false, false, false, false, false);

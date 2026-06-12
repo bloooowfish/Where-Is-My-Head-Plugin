@@ -5,7 +5,7 @@ using Xunit;
 
 namespace WhereIsMyHead.Tests;
 
-public sealed class World3DCandidateResolverTests
+public sealed unsafe class World3DCandidateResolverTests
 {
     [Fact]
     public void TaskRenderGraphicsRenderPattern_UsesDalamudWildcardBytes()
@@ -177,6 +177,21 @@ public sealed class World3DCandidateResolverTests
     }
 
     [Fact]
+    public void ChooseBestCandidate_PrefersAlignedThunkEntryOverInteriorPatternMatch()
+    {
+        var actualTaskThunk = World3DCandidate.ValidForTests(bodyAddress: 0x2000);
+        var interiorPatternMatch = World3DCandidate.ValidForTests(bodyAddress: 0x3000) with
+        {
+            ThunkAddress = 0x101B,
+        };
+
+        var decision = World3DCandidateResolver.ChooseBestCandidate([actualTaskThunk, interiorPatternMatch]);
+
+        Assert.Equal(InstallState.Resolved, decision.State);
+        Assert.Equal(0x2000, decision.Address);
+    }
+
+    [Fact]
     public void CollectFacts_AcceptsCurrentRenderDrawBodyMarkers()
     {
         Span<byte> bytes = stackalloc byte[0x180];
@@ -197,6 +212,34 @@ public sealed class World3DCandidateResolverTests
         Assert.True(facts.HasModelRenderer10AF8);
         Assert.True(facts.HasTerrainRenderer29D40);
         Assert.True(facts.HasMinusOneCompare);
+    }
+
+    [Fact]
+    public void CollectFacts_AcceptsCurrentRenderDrawBodyWhenFalseRetBytePrecedesRendererMarkers()
+    {
+        Span<byte> bytes = stackalloc byte[World3DSignatures.ValidationWindowBytes];
+        bytes[0x81] = 0xC3;
+        WriteDword(bytes, 0x3C, 0x00038358u);
+        WriteDword(bytes, 0x60, 0x0003834Cu);
+        WriteDword(bytes, 0xB2, 0x00029D40u);
+        WriteDword(bytes, 0x14A, 0x00010AF8u);
+        ReadOnlySpan<byte> minusOneCompare = [0x83, 0xBD, 0x3C, 0x03, 0x04, 0x00, 0xFF];
+        minusOneCompare.CopyTo(bytes[0x70..]);
+
+        fixed (byte* body = bytes)
+        {
+            var facts = World3DCandidateResolver.CollectFacts(
+                (nint)body,
+                (nint)(body + bytes.Length),
+                estimatedSize: 0x82,
+                callerOk: true);
+
+            Assert.True(facts.HasManagerRenderState3834C);
+            Assert.True(facts.HasClearOnlyFlag38358);
+            Assert.True(facts.HasModelRenderer10AF8);
+            Assert.True(facts.HasTerrainRenderer29D40);
+            Assert.True(facts.HasMinusOneCompare);
+        }
     }
 
     [Fact]
