@@ -32,6 +32,7 @@ internal readonly record struct World3DCandidate(
     nint BodyAddress,
     nint ManagerGlobalAddress,
     bool ThunkPatternOk,
+    bool ThunkEntryOk,
     bool BodyInText,
     bool ManagerGlobalInModule,
     bool SizeOk,
@@ -40,10 +41,11 @@ internal readonly record struct World3DCandidate(
     bool HasModelRenderer10AF8,
     bool HasTerrainRenderer29D40,
     bool HasMinusOneCompare,
-    int? ScoreOverride = null)
+    int? DiagnosticScoreOverride = null)
 {
-    public int Score => this.ScoreOverride ??
+    public int DiagnosticScore => this.DiagnosticScoreOverride ??
         (this.ThunkPatternOk ? 2 : 0) +
+        (this.ThunkEntryOk ? 1 : 0) +
         (this.ManagerGlobalInModule ? 2 : 0) +
         (this.BodyInText ? 2 : 0) +
         (this.SizeOk ? 2 : 0) +
@@ -64,12 +66,22 @@ internal readonly record struct World3DCandidate(
         HasTerrainRenderer29D40: this.HasTerrainRenderer29D40,
         HasMinusOneCompare: this.HasMinusOneCompare);
 
-    public static World3DCandidate ValidForTests(nint bodyAddress, int scoreBonus = 0, int? scoreOverride = null) =>
+    public bool IsValidTarget =>
+        this.ThunkPatternOk &&
+        this.ThunkEntryOk &&
+        this.BodyInText &&
+        this.BodyAddress != 0 &&
+        this.ManagerGlobalInModule &&
+        this.ManagerGlobalAddress != 0 &&
+        World3DCandidateResolver.Validate3DWorldFacts(this.Facts);
+
+    public static World3DCandidate ValidForTests(nint bodyAddress, int? diagnosticScoreOverride = null) =>
         new(
             ThunkAddress: 0x1000,
             BodyAddress: bodyAddress,
             ManagerGlobalAddress: 0x5000,
             ThunkPatternOk: true,
+            ThunkEntryOk: true,
             BodyInText: true,
             ManagerGlobalInModule: true,
             SizeOk: true,
@@ -78,7 +90,7 @@ internal readonly record struct World3DCandidate(
             HasModelRenderer10AF8: true,
             HasTerrainRenderer29D40: true,
             HasMinusOneCompare: true,
-            ScoreOverride: scoreOverride ?? (scoreBonus == 0 ? null : 21 + scoreBonus));
+            DiagnosticScoreOverride: diagnosticScoreOverride);
 }
 
 internal readonly record struct World3DResolverDecision(
@@ -104,6 +116,17 @@ internal static unsafe class World3DCandidateResolver
         [0x83, 0xBE, 0x3C, 0x03, 0x04, 0x00, 0xFF],
         [0x83, 0xBF, 0x3C, 0x03, 0x04, 0x00, 0xFF],
         [0x41, 0x83, 0xBD, 0x4C, 0x83, 0x03, 0x00, 0xFF],
+    ];
+
+    private static readonly byte[][] MultiByteNopPatterns =
+    [
+        [0x66, 0x90],
+        [0x0F, 0x1F, 0x00],
+        [0x0F, 0x1F, 0x40, 0x00],
+        [0x0F, 0x1F, 0x44, 0x00, 0x00],
+        [0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00],
+        [0x0F, 0x1F, 0x80, 0x00, 0x00, 0x00, 0x00],
+        [0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00],
     ];
 
     public static nint ResolveRelativeAddress(nint instruction, nint nextInstruction, int rel32)
@@ -136,74 +159,42 @@ internal static unsafe class World3DCandidateResolver
                 "reason=PatternNotFound hits=0");
         }
 
-        var bestIndex = 0;
-        var bestScore = candidates[0].Score;
-        var bestAddress = candidates[0].BodyAddress;
-        var hasDistinctTopAddress = false;
-
-        for (var i = 1; i < candidates.Count; i++)
+        var validCandidates = candidates.Where(candidate => candidate.IsValidTarget).ToArray();
+        if (validCandidates.Length == 0)
         {
-            var score = candidates[i].Score;
-            if (score > bestScore)
-            {
-                bestIndex = i;
-                bestScore = score;
-                bestAddress = candidates[i].BodyAddress;
-                hasDistinctTopAddress = false;
-            }
-            else if (score == bestScore && candidates[i].BodyAddress != bestAddress)
-            {
-                hasDistinctTopAddress = true;
-            }
+            var diagnostic = ChooseDiagnosticCandidate(candidates);
+            return new(
+                InstallState.Quarantined,
+                Address: 0,
+                Score: diagnostic.DiagnosticScore,
+                DiagnosticCode.RuntimeValidationFailed,
+                DescribeFailure("NoValidCandidate", diagnostic, diagnostic.DiagnosticScore));
         }
 
-        if (hasDistinctTopAddress)
+        var distinctBodyAddresses = validCandidates
+            .Select(candidate => candidate.BodyAddress)
+            .Distinct()
+            .ToArray();
+        if (distinctBodyAddresses.Length > 1)
         {
             return new(
                 InstallState.Ambiguous,
                 Address: 0,
-                Score: bestScore,
+                Score: validCandidates.Max(candidate => candidate.DiagnosticScore),
                 DiagnosticCode.PatternAmbiguous,
-                $"reason=PatternAmbiguous bestScore={bestScore}");
+                DescribeAmbiguousCandidates(validCandidates));
         }
 
-        var best = candidates[bestIndex];
-        if (best.BodyAddress == 0)
-        {
-            return new(
-                InstallState.Quarantined,
-                Address: 0,
-                Score: bestScore,
-                DiagnosticCode.RuntimeValidationFailed,
-                DescribeFailure("BodyAddressZero", best, bestScore));
-        }
-
-        if (bestScore <= World3DSignatures.LocatorThreshold)
-        {
-            return new(
-                InstallState.Quarantined,
-                Address: 0,
-                Score: bestScore,
-                DiagnosticCode.RuntimeValidationFailed,
-                DescribeFailure("ScoreBelowThreshold", best, bestScore));
-        }
-
-        if (!Validate3DWorldFacts(best.Facts))
-        {
-            return new(
-                InstallState.Quarantined,
-                Address: 0,
-                Score: bestScore,
-                DiagnosticCode.RuntimeValidationFailed,
-                DescribeFailure("ValidationFactsMissing", best, bestScore));
-        }
-
+        var resolved = validCandidates
+            .OrderByDescending(candidate => candidate.DiagnosticScore)
+            .First();
+        var diagnosticScore = resolved.DiagnosticScore;
         return new(
             InstallState.Resolved,
-            Address: best.BodyAddress,
-            Score: bestScore,
+            Address: distinctBodyAddresses[0],
+            Score: diagnosticScore,
             DiagnosticCode.None,
-            DescribeFailure("Resolved", best, bestScore));
+            DescribeFailure("Resolved", resolved, diagnosticScore));
     }
 
     public static World3DResolverDecision Resolve(ISigScanner sigScanner)
@@ -254,6 +245,7 @@ internal static unsafe class World3DCandidateResolver
         if (!thunkPatternOk)
             return default(World3DCandidate) with { ThunkAddress = realThunkAddress };
 
+        var thunkEntryOk = IsLikelyThunkEntry(thunkAddress, textStart, textEnd);
         var managerGlobalScanAddress = ResolveRelativeAddress(thunkAddress + 3, thunkAddress + 7, BitConverter.ToInt32(thunk.Slice(3, 4)));
         var managerGlobalInModule = ContainsAddress(moduleStart, moduleEnd, managerGlobalScanAddress) &&
                                     !ContainsAddress(textStart, textEnd, managerGlobalScanAddress);
@@ -273,6 +265,7 @@ internal static unsafe class World3DCandidateResolver
             bodyScanAddress + scanToRealDelta,
             managerGlobalScanAddress + scanToRealDelta,
             thunkPatternOk,
+            thunkEntryOk,
             bodyInText,
             managerGlobalInModule,
             sizeOk && facts.SizeOk,
@@ -283,16 +276,56 @@ internal static unsafe class World3DCandidateResolver
             facts.HasMinusOneCompare);
     }
 
-    private static World3DValidatorFacts CollectFacts(nint bodyAddress, nint textEnd, int estimatedSize, bool callerOk)
+    internal static bool IsLikelyThunkEntry(ReadOnlySpan<byte> textWindow, int thunkOffset)
+    {
+        if (thunkOffset < 0 ||
+            thunkOffset > textWindow.Length - World3DSignatures.ThunkLength ||
+            (thunkOffset & 0xF) != 0)
+            return false;
+
+        if (thunkOffset == 0)
+            return true;
+
+        var bytesBeforeThunk = textWindow[..thunkOffset];
+        var previousByte = bytesBeforeThunk[^1];
+        if (previousByte == 0xCC || previousByte == 0x90)
+            return true;
+
+        foreach (var pattern in MultiByteNopPatterns)
+        {
+            if (bytesBeforeThunk.EndsWith(pattern))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsLikelyThunkEntry(nint thunkAddress, nint textStart, nint textEnd)
+    {
+        var windowStart = (nint)(((long)thunkAddress & ~0xFL) - 0x10);
+        if (windowStart < textStart)
+            windowStart = textStart;
+
+        var windowLength = (int)(thunkAddress - windowStart + World3DSignatures.ThunkLength);
+        if (!ContainsRange(textStart, textEnd, windowStart, windowLength))
+            return false;
+
+        var textWindow = new ReadOnlySpan<byte>((void*)windowStart, windowLength);
+        var thunkOffset = (int)(thunkAddress - windowStart);
+        return IsLikelyThunkEntry(textWindow, thunkOffset);
+    }
+
+    internal static World3DValidatorFacts CollectFacts(nint bodyAddress, nint textEnd, int estimatedSize, bool callerOk)
     {
         if (!callerOk)
             return default;
 
         var sizeOk = estimatedSize >= World3DSignatures.FunctionMinSize &&
                      estimatedSize <= World3DSignatures.FunctionMaxSize;
-        var scanSize = estimatedSize == 0 || estimatedSize > World3DSignatures.ValidationWindowBytes
-            ? World3DSignatures.ValidationWindowBytes
-            : estimatedSize;
+        var availableBytes = (long)(textEnd - bodyAddress);
+        var scanSize = availableBytes <= 0
+            ? 0
+            : (int)Math.Min(availableBytes, World3DSignatures.ValidationWindowBytes);
 
         if (!ContainsRange(bodyAddress, textEnd, bodyAddress, scanSize))
             return new(callerOk, sizeOk, true, false, false, false, false, false);
@@ -363,14 +396,30 @@ internal static unsafe class World3DCandidateResolver
         return false;
     }
 
+    private static World3DCandidate ChooseDiagnosticCandidate(IReadOnlyList<World3DCandidate> candidates) =>
+        candidates.OrderByDescending(candidate => candidate.DiagnosticScore).First();
+
+    private static string DescribeAmbiguousCandidates(IReadOnlyList<World3DCandidate> candidates)
+    {
+        var bodies = candidates
+            .Select(candidate => $"0x{candidate.BodyAddress:X}")
+            .Distinct()
+            .Take(4);
+        return $"reason=PatternAmbiguous validBodies={string.Join(",", bodies)} validCount={candidates.Count}";
+    }
+
     private static string DescribeFailure(string reason, World3DCandidate candidate, int score)
     {
         var facts = candidate.Facts;
-        var missingFacts = MissingFacts(facts).ToArray();
+        var missingFacts = MissingFacts(candidate, facts).ToArray();
         var missing = missingFacts.Length == 0 ? "none" : string.Join(",", missingFacts);
         return
             $"reason={reason} score={score} thunk=0x{candidate.ThunkAddress:X} body=0x{candidate.BodyAddress:X} " +
             $"managerGlobal=0x{candidate.ManagerGlobalAddress:X} missing={missing} " +
+            $"candidate={nameof(World3DCandidate.ThunkPatternOk)}={candidate.ThunkPatternOk};" +
+            $"{nameof(World3DCandidate.ThunkEntryOk)}={candidate.ThunkEntryOk};" +
+            $"{nameof(World3DCandidate.BodyInText)}={candidate.BodyInText};" +
+            $"{nameof(World3DCandidate.ManagerGlobalInModule)}={candidate.ManagerGlobalInModule} " +
             $"facts={DescribeFacts(facts)}";
     }
 
@@ -384,8 +433,18 @@ internal static unsafe class World3DCandidateResolver
         $"{nameof(World3DValidatorFacts.HasTerrainRenderer29D40)}={facts.HasTerrainRenderer29D40};" +
         $"{nameof(World3DValidatorFacts.HasMinusOneCompare)}={facts.HasMinusOneCompare}";
 
-    private static IEnumerable<string> MissingFacts(World3DValidatorFacts facts)
+    private static IEnumerable<string> MissingFacts(World3DCandidate candidate, World3DValidatorFacts facts)
     {
+        if (!candidate.ThunkPatternOk)
+            yield return nameof(World3DCandidate.ThunkPatternOk);
+        if (!candidate.ThunkEntryOk)
+            yield return nameof(World3DCandidate.ThunkEntryOk);
+        if (!candidate.BodyInText)
+            yield return nameof(World3DCandidate.BodyInText);
+        if (candidate.BodyAddress == 0)
+            yield return nameof(World3DCandidate.BodyAddress);
+        if (!candidate.ManagerGlobalInModule)
+            yield return nameof(World3DCandidate.ManagerGlobalInModule);
         if (!facts.CallerOk)
             yield return nameof(World3DValidatorFacts.CallerOk);
         if (!facts.HasManagerGlobalRef)

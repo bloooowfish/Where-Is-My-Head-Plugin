@@ -5,7 +5,7 @@ using Xunit;
 
 namespace WhereIsMyHead.Tests;
 
-public sealed class World3DCandidateResolverTests
+public sealed unsafe class World3DCandidateResolverTests
 {
     [Fact]
     public void TaskRenderGraphicsRenderPattern_UsesDalamudWildcardBytes()
@@ -30,6 +30,47 @@ public sealed class World3DCandidateResolverTests
         var analysisAddress = World3DCandidateResolver.ResolveAnalysisAddress(realHit, searchBase, moduleBase);
 
         Assert.Equal(searchBase + 0x1234, analysisAddress);
+    }
+
+    [Fact]
+    public void IsLikelyThunkEntry_AcceptsAlignedAddressAfterPadding()
+    {
+        Span<byte> bytes = stackalloc byte[0x30];
+        bytes.Fill(0xCC);
+
+        Assert.True(World3DCandidateResolver.IsLikelyThunkEntry(bytes, thunkOffset: 0x20));
+    }
+
+    [Fact]
+    public void IsLikelyThunkEntry_AcceptsAlignedAddressAfterMultiByteNopPadding()
+    {
+        Span<byte> bytes = stackalloc byte[0x30];
+        bytes.Fill(0x48);
+        ReadOnlySpan<byte> nopPadding = [0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00];
+        nopPadding.CopyTo(bytes[0x18..0x20]);
+
+        Assert.True(World3DCandidateResolver.IsLikelyThunkEntry(bytes, thunkOffset: 0x20));
+    }
+
+    [Fact]
+    public void IsLikelyThunkEntry_RejectsUnalignedInteriorInstruction()
+    {
+        Span<byte> bytes = stackalloc byte[0x30];
+        bytes.Fill(0xCC);
+        bytes[0x15] = 0x4C;
+        bytes[0x16] = 0x8B;
+        bytes[0x17] = 0xC2;
+
+        Assert.False(World3DCandidateResolver.IsLikelyThunkEntry(bytes, thunkOffset: 0x1B));
+    }
+
+    [Fact]
+    public void IsLikelyThunkEntry_RejectsAlignedOffsetWithoutPadding()
+    {
+        Span<byte> bytes = stackalloc byte[0x30];
+        bytes.Fill(0x48);
+
+        Assert.False(World3DCandidateResolver.IsLikelyThunkEntry(bytes, thunkOffset: 0x20));
     }
 
     [Theory]
@@ -79,7 +120,7 @@ public sealed class World3DCandidateResolverTests
     }
 
     [Fact]
-    public void ChooseBestCandidate_RejectsDistinctTopAddressTieAsAmbiguous()
+    public void ChooseBestCandidate_RejectsDistinctValidTargetsAsAmbiguous()
     {
         var first = World3DCandidate.ValidForTests(bodyAddress: 0x2000);
         var second = World3DCandidate.ValidForTests(bodyAddress: 0x3000);
@@ -91,16 +132,28 @@ public sealed class World3DCandidateResolverTests
     }
 
     [Fact]
-    public void ChooseBestCandidate_QuarantinesScoreAtThreshold()
+    public void ChooseBestCandidate_ResolvesValidCandidateEvenWhenDiagnosticScoreIsLow()
     {
         var candidate = World3DCandidate.ValidForTests(
             bodyAddress: 0x2000,
-            scoreOverride: World3DSignatures.LocatorThreshold);
+            diagnosticScoreOverride: 0);
+
+        var decision = World3DCandidateResolver.ChooseBestCandidate([candidate]);
+
+        Assert.Equal(InstallState.Resolved, decision.State);
+        Assert.Equal(0x2000, decision.Address);
+    }
+
+    [Fact]
+    public void ChooseBestCandidate_QuarantinesWhenBodyAddressIsZero()
+    {
+        var candidate = World3DCandidate.ValidForTests(bodyAddress: 0);
 
         var decision = World3DCandidateResolver.ChooseBestCandidate([candidate]);
 
         Assert.Equal(InstallState.Quarantined, decision.State);
-        Assert.Equal(0, decision.Address);
+        Assert.Equal(DiagnosticCode.RuntimeValidationFailed, decision.DiagnosticCode);
+        Assert.Contains(nameof(World3DCandidate.BodyAddress), decision.Diagnostics);
     }
 
     [Fact]
@@ -177,6 +230,53 @@ public sealed class World3DCandidateResolverTests
     }
 
     [Fact]
+    public void ChooseBestCandidate_RejectsInteriorPatternMatchEvenWhenMarkersLookValid()
+    {
+        var interiorPatternMatch = World3DCandidate.ValidForTests(bodyAddress: 0x3000) with
+        {
+            ThunkAddress = 0x101B,
+            ThunkEntryOk = false,
+        };
+        var actualTaskThunk = World3DCandidate.ValidForTests(bodyAddress: 0x2000);
+
+        var decision = World3DCandidateResolver.ChooseBestCandidate([interiorPatternMatch, actualTaskThunk]);
+
+        Assert.Equal(InstallState.Resolved, decision.State);
+        Assert.Equal(0x2000, decision.Address);
+    }
+
+    [Fact]
+    public void ChooseBestCandidate_QuarantinesWhenOnlyInteriorPatternMatchesRemain()
+    {
+        var interiorPatternMatch = World3DCandidate.ValidForTests(bodyAddress: 0x3000) with
+        {
+            ThunkAddress = 0x101B,
+            ThunkEntryOk = false,
+        };
+
+        var decision = World3DCandidateResolver.ChooseBestCandidate([interiorPatternMatch]);
+
+        Assert.Equal(InstallState.Quarantined, decision.State);
+        Assert.Equal(DiagnosticCode.RuntimeValidationFailed, decision.DiagnosticCode);
+        Assert.Contains("ThunkEntryOk=False", decision.Diagnostics);
+    }
+
+    [Fact]
+    public void ChooseBestCandidate_RejectsMultipleDistinctValidThunkEntriesAsAmbiguous()
+    {
+        var first = World3DCandidate.ValidForTests(bodyAddress: 0x2000);
+        var second = World3DCandidate.ValidForTests(bodyAddress: 0x3000) with
+        {
+            ThunkAddress = 0x1020,
+        };
+
+        var decision = World3DCandidateResolver.ChooseBestCandidate([first, second]);
+
+        Assert.Equal(InstallState.Ambiguous, decision.State);
+        Assert.Equal(0, decision.Address);
+    }
+
+    [Fact]
     public void CollectFacts_AcceptsCurrentRenderDrawBodyMarkers()
     {
         Span<byte> bytes = stackalloc byte[0x180];
@@ -197,6 +297,34 @@ public sealed class World3DCandidateResolverTests
         Assert.True(facts.HasModelRenderer10AF8);
         Assert.True(facts.HasTerrainRenderer29D40);
         Assert.True(facts.HasMinusOneCompare);
+    }
+
+    [Fact]
+    public void CollectFacts_AcceptsCurrentRenderDrawBodyWhenFalseRetBytePrecedesRendererMarkers()
+    {
+        Span<byte> bytes = stackalloc byte[World3DSignatures.ValidationWindowBytes];
+        bytes[0x81] = 0xC3;
+        WriteDword(bytes, 0x3C, 0x00038358u);
+        WriteDword(bytes, 0x60, 0x0003834Cu);
+        WriteDword(bytes, 0xB2, 0x00029D40u);
+        WriteDword(bytes, 0x14A, 0x00010AF8u);
+        ReadOnlySpan<byte> minusOneCompare = [0x83, 0xBD, 0x3C, 0x03, 0x04, 0x00, 0xFF];
+        minusOneCompare.CopyTo(bytes[0x70..]);
+
+        fixed (byte* body = bytes)
+        {
+            var facts = World3DCandidateResolver.CollectFacts(
+                (nint)body,
+                (nint)(body + bytes.Length),
+                estimatedSize: 0x82,
+                callerOk: true);
+
+            Assert.True(facts.HasManagerRenderState3834C);
+            Assert.True(facts.HasClearOnlyFlag38358);
+            Assert.True(facts.HasModelRenderer10AF8);
+            Assert.True(facts.HasTerrainRenderer29D40);
+            Assert.True(facts.HasMinusOneCompare);
+        }
     }
 
     [Fact]

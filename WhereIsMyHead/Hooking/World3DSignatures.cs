@@ -7,5 +7,4 @@ internal static class World3DSignatures
     public const int FunctionMinSize = 0x300;
     public const int FunctionMaxSize = 0xA00;
     public const int ValidationWindowBytes = 0x180;
-    public const int LocatorThreshold = 9;
 }
