@@ -6,6 +6,4 @@ obj/
 TestResults/
 artifacts/
 deploy/
-dist/
 docs/
-release-bf.local.cmd

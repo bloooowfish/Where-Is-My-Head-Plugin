@@ -1,17 +1,10 @@
 name: Release
-run-name: Release ${{ inputs.version }} ${{ inputs.correlation_id }}
+run-name: Release ${{ github.ref_name }}
 
 on:
-  workflow_dispatch:
-    inputs:
-      version:
-        description: Four-part release version, e.g. 7.5.0.1
-        required: true
-        type: string
-      correlation_id:
-        description: Optional release orchestration correlation id
-        required: false
-        type: string
+  push:
+    tags:
+      - '*.*.*.*'
 
 permissions:
   contents: write
@@ -19,25 +12,28 @@ permissions:
 jobs:
   release:
     name: Build and publish
-    runs-on: windows-latest
+    runs-on: windows-2022
 
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - name: Check out release tag
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
-          ref: main
+          ref: ${{ github.ref }}
 
-      - name: Check out release tools
-        uses: actions/checkout@v4
-        with:
-          repository: bloooowfish/PluginReleaseTools
-          ref: main
-          path: .release-tools
-          persist-credentials: false
+      - name: Validate release tag
+        id: version
+        shell: pwsh
+        run: |
+          $version = '${{ github.ref_name }}'
+          if ($version -notmatch '^\d+\.\d+\.\d+\.\d+$') {
+            throw "Release tag must be a four-part numeric version: $version"
+          }
+
+          "version=$version" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
 
       - name: Set up .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
 
@@ -52,10 +48,63 @@ jobs:
 
       - name: Restore
         shell: pwsh
-        run: dotnet restore .\WhereIsMyHead.sln
+        run: dotnet restore .\WhereIsMyHead.sln --locked-mode
 
-      - name: Build, tag, and publish release
+      - name: Test
+        shell: pwsh
+        run: dotnet test .\WhereIsMyHead.sln -c Release --no-restore
+
+      - name: Build release package
+        shell: pwsh
+        run: dotnet build .\WhereIsMyHead\WhereIsMyHead.csproj -c Release -p:Platform=x64 -p:Version=${{ steps.version.outputs.version }} --no-restore
+
+      - name: Validate and stage release asset
+        id: asset
+        shell: pwsh
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          $zipPath = Join-Path $PWD 'WhereIsMyHead\bin\x64\Release\WhereIsMyHead\latest.zip'
+          if (-not (Test-Path -LiteralPath $zipPath)) {
+            throw "Build did not produce expected package: $zipPath"
+          }
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+          try {
+            $manifests = @($archive.Entries | Where-Object {
+              $_.Name -match '\.json$' -and $_.Name -notmatch '\.deps\.json$'
+            })
+            if ($manifests.Count -ne 1) {
+              throw "Expected exactly one plugin manifest in $zipPath, found $($manifests.Count)."
+            }
+
+            $reader = [System.IO.StreamReader]::new($manifests[0].Open())
+            try {
+              $manifest = $reader.ReadToEnd() | ConvertFrom-Json
+            }
+            finally {
+              $reader.Dispose()
+            }
+          }
+          finally {
+            $archive.Dispose()
+          }
+
+          if ($manifest.InternalName -ne 'WhereIsMyHead') {
+            throw "Unexpected package manifest InternalName: $($manifest.InternalName)"
+          }
+          if ($manifest.AssemblyVersion -ne $version) {
+            throw "Package manifest version $($manifest.AssemblyVersion) does not match tag $version."
+          }
+
+          $assetPath = Join-Path $env:RUNNER_TEMP "WhereIsMyHead-$version.zip"
+          Copy-Item -LiteralPath $zipPath -Destination $assetPath -Force
+          "path=$assetPath" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+
+      - name: Publish GitHub release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File .release-tools\Build-GitHubRelease.ps1 -Config tools\release.config.psd1 -Version '${{ inputs.version }}'
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          gh release create $version '${{ steps.asset.outputs.path }}' --repo '${{ github.repository }}' --verify-tag --title "Where Is My Head $version" --notes "Where Is My Head $version"
