@@ -4,20 +4,22 @@ namespace WhereIsMyHead.Hooking;
 
 internal sealed class World3DObservation
 {
-    public const uint ArmFrameThreshold = 120;
+    public const uint ArmCallThreshold = 120;
 
-    private uint observedFrames;
+    private uint observedCalls;
     private uint uniqueThreadCount;
     private uint uniqueManagerCount;
     private uint firstThreadId;
     private nuint firstManager;
     private bool reentrancyDetected;
 
+    public uint ObservationCount => this.observedCalls;
+
     public DiagnosticCode DiagnosticCode { get; private set; }
 
     public void Record(uint threadId, nuint manager, bool reentered)
     {
-        this.observedFrames++;
+        this.observedCalls++;
 
         if (threadId != 0)
         {
@@ -50,7 +52,7 @@ internal sealed class World3DObservation
 
     public void Reset()
     {
-        this.observedFrames = 0;
+        this.observedCalls = 0;
         this.uniqueThreadCount = 0;
         this.uniqueManagerCount = 0;
         this.firstThreadId = 0;
@@ -80,7 +82,7 @@ internal sealed class World3DObservation
         }
 
         this.DiagnosticCode = DiagnosticCode.None;
-        return this.observedFrames >= ArmFrameThreshold ? InstallState.Armed : InstallState.Resolved;
+        return this.observedCalls >= ArmCallThreshold ? InstallState.Armed : InstallState.Resolved;
     }
 }
 

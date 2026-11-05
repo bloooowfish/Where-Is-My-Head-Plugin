@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace WhereIsMyHead.Runtime;
 
@@ -18,10 +19,16 @@ internal sealed class PluginLogBuffer
         }
     }
 
-    public string[] Snapshot()
+    public string[] Snapshot(int maxLines = 1000)
     {
         lock (this.gate)
-            return [.. this.lines];
+            return this.lines.TakeLast(Math.Max(0, maxLines)).ToArray();
+    }
+
+    public void Clear()
+    {
+        lock (this.gate)
+            this.lines.Clear();
     }
 }
 

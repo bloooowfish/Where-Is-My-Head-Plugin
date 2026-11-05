@@ -89,9 +89,10 @@ internal sealed class DtrVramEntry : IDisposable
             return;
 
         var builder = new SeStringBuilder();
+        builder.Append("VRAM usage / DXGI budget\n");
         builder.Append(this.lastSnapshot.Status);
         if (this.worldSuppressed)
-            builder.Append("\n3D world OFF");
+            builder.Append("\n3D world suppression policy ready");
         if (this.lastTrimUtc is { } trimTime)
             builder.Append($"\nLast trim request: {trimTime:HH:mm:ss} UTC");
         this.entry.Tooltip = builder.Build();

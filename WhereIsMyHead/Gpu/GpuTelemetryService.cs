@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Dalamud.Plugin.Services;
+using WhereIsMyHead.Runtime;
 
 namespace WhereIsMyHead.Gpu;
 
@@ -11,12 +12,15 @@ internal readonly record struct GpuTelemetrySnapshot(
     bool Available,
     uint VramMb,
     uint BudgetMb,
-    string Status);
+    string Status,
+    DateTime? SampledAtUtc = null);
 
 internal sealed class GpuTelemetryService : IDisposable
 {
     private const int DxgiMemorySegmentGroupLocal = 0;
     private readonly CancellationToken token;
+    private readonly object snapshotGate = new();
+    private readonly PluginLogBuffer? activity;
     private readonly Stopwatch pollTimer = Stopwatch.StartNew();
     private nint dxgiDevice3;
     private nint adapter3;
@@ -24,15 +28,23 @@ internal sealed class GpuTelemetryService : IDisposable
     private bool unavailableLogged;
     private GpuTelemetrySnapshot snapshot = new(false, 0, 0, "Waiting for UI device.");
 
-    public GpuTelemetryService(CancellationToken token)
+    public GpuTelemetryService(CancellationToken token, PluginLogBuffer? activity = null)
     {
         this.token = token;
+        this.activity = activity;
         PluginServices.Framework.Update += this.OnFrameworkUpdate;
     }
 
     public event Action<GpuTelemetrySnapshot>? SnapshotChanged;
 
-    public GpuTelemetrySnapshot Snapshot => this.snapshot;
+    public GpuTelemetrySnapshot Snapshot
+    {
+        get
+        {
+            lock (this.snapshotGate)
+                return this.snapshot;
+        }
+    }
 
     public async Task InitializeAsync()
     {
@@ -162,7 +174,8 @@ internal sealed class GpuTelemetryService : IDisposable
                 Available: true,
                 VramMb: ToMb(info.CurrentUsage),
                 BudgetMb: ToMb(info.Budget),
-                Status: "OK");
+                Status: "OK",
+                SampledAtUtc: DateTime.UtcNow);
             this.SetSnapshot(next, force);
         }
         catch (Exception ex)
@@ -173,15 +186,24 @@ internal sealed class GpuTelemetryService : IDisposable
     }
 
     private void SetUnavailable(string status) =>
-        this.SetSnapshot(new GpuTelemetrySnapshot(false, 0, 0, status), force: false);
+        this.SetSnapshot(new GpuTelemetrySnapshot(false, 0, 0, status, this.Snapshot.SampledAtUtc), force: false);
 
     private void SetSnapshot(GpuTelemetrySnapshot next, bool force)
     {
-        if (!force && this.snapshot.Equals(next))
-            return;
+        GpuTelemetrySnapshot previous;
+        bool changed;
+        lock (this.snapshotGate)
+        {
+            previous = this.snapshot;
+            // 값이 같아도 채취 시각은 갱신하고, DTR에는 내용이 달라질 때만 알린다.
+            changed = (previous with { SampledAtUtc = null }) != (next with { SampledAtUtc = null });
+            this.snapshot = next;
+        }
 
-        this.snapshot = next;
-        this.SnapshotChanged?.Invoke(next);
+        if (previous.Available != next.Available || previous.Status != next.Status)
+            this.activity?.Push($"[GPU] {(next.Available ? "Telemetry available" : "Telemetry unavailable")}: {next.Status}");
+        if (force || changed)
+            this.SnapshotChanged?.Invoke(next);
     }
 
     private void LogUnavailableOnce(Exception ex)

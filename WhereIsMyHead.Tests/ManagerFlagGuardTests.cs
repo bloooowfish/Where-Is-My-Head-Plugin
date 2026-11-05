@@ -1,3 +1,6 @@
+using System;
+using System.Runtime.InteropServices;
+using FFXIVClientStructs.FFXIV.Client.Graphics.Render;
 using WhereIsMyHead.Hooking;
 using Xunit;
 
@@ -5,82 +8,118 @@ namespace WhereIsMyHead.Tests;
 
 public sealed unsafe class ManagerFlagGuardTests
 {
-    [Fact]
-    public void ClearOnlyFlagOffset_MatchesCurrentRenderManagerClearOnlyFlag()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Dispose_RestoresPreviousValue(bool previous)
     {
-        Assert.Equal(0x38358, World3DConstants.ClearOnlyFlagOffset);
-    }
+        using var memory = new TestManager();
+        memory.Pointer->Is3DRenderingDisabled = previous;
 
-    [Fact]
-    public void RenderStateOffset_MatchesCurrentRenderManagerRenderState()
-    {
-        Assert.Equal(0x3834C, World3DConstants.RenderStateOffset);
-    }
+        using (new ManagerFlagGuard(memory.Pointer, arm: true))
+            Assert.True(memory.Pointer->Is3DRenderingDisabled);
 
-    [Fact]
-    public void Dispose_RestoresPreviousByte()
-    {
-        var memory = stackalloc byte[World3DConstants.ClearOnlyFlagOffset + 1];
-        memory[World3DConstants.ClearOnlyFlagOffset] = 7;
-
-        using (new ManagerFlagGuard((nint)memory, arm: true))
-            Assert.Equal(1, memory[World3DConstants.ClearOnlyFlagOffset]);
-
-        Assert.Equal(7, memory[World3DConstants.ClearOnlyFlagOffset]);
+        Assert.Equal(previous, memory.Pointer->Is3DRenderingDisabled);
     }
 
     [Fact]
     public void ObserveOnlyNestedGuard_SuspendsOuterClearOnlyThenRestoresIt()
     {
-        var memory = stackalloc byte[World3DConstants.ClearOnlyFlagOffset + 1];
-        memory[World3DConstants.ClearOnlyFlagOffset] = 7;
+        using var memory = new TestManager();
 
-        using (new ManagerFlagGuard((nint)memory, arm: true))
+        using (new ManagerFlagGuard(memory.Pointer, arm: true))
         {
-            Assert.Equal(1, memory[World3DConstants.ClearOnlyFlagOffset]);
+            Assert.True(memory.Pointer->Is3DRenderingDisabled);
 
-            using (new ManagerFlagGuard((nint)memory, arm: false))
-                Assert.Equal(7, memory[World3DConstants.ClearOnlyFlagOffset]);
+            using (new ManagerFlagGuard(memory.Pointer, arm: false))
+                Assert.False(memory.Pointer->Is3DRenderingDisabled);
 
-            Assert.Equal(1, memory[World3DConstants.ClearOnlyFlagOffset]);
+            Assert.True(memory.Pointer->Is3DRenderingDisabled);
         }
 
-        Assert.Equal(7, memory[World3DConstants.ClearOnlyFlagOffset]);
+        Assert.False(memory.Pointer->Is3DRenderingDisabled);
     }
 
     [Fact]
     public void ObserveOnlyNestedGuard_DoesNothingForDifferentManager()
     {
-        var outer = stackalloc byte[World3DConstants.ClearOnlyFlagOffset + 1];
-        var other = stackalloc byte[World3DConstants.ClearOnlyFlagOffset + 1];
-        outer[World3DConstants.ClearOnlyFlagOffset] = 7;
-        other[World3DConstants.ClearOnlyFlagOffset] = 9;
+        using var outer = new TestManager();
+        using var other = new TestManager();
+        other.Pointer->Is3DRenderingDisabled = true;
 
-        using (new ManagerFlagGuard((nint)outer, arm: true))
+        using (new ManagerFlagGuard(outer.Pointer, arm: true))
         {
-            using (new ManagerFlagGuard((nint)other, arm: false))
-                Assert.Equal(9, other[World3DConstants.ClearOnlyFlagOffset]);
+            using (new ManagerFlagGuard(other.Pointer, arm: false))
+                Assert.True(other.Pointer->Is3DRenderingDisabled);
 
-            Assert.Equal(1, outer[World3DConstants.ClearOnlyFlagOffset]);
+            Assert.True(outer.Pointer->Is3DRenderingDisabled);
         }
 
-        Assert.Equal(7, outer[World3DConstants.ClearOnlyFlagOffset]);
+        Assert.False(outer.Pointer->Is3DRenderingDisabled);
+        Assert.True(other.Pointer->Is3DRenderingDisabled);
     }
 
     [Fact]
-    public void ObserveOnlyNestedGuard_DoesNothingIfByteWasExternallyModified()
+    public void ObserveOnlyNestedGuard_PreservesExternalChange()
     {
-        var memory = stackalloc byte[World3DConstants.ClearOnlyFlagOffset + 1];
-        memory[World3DConstants.ClearOnlyFlagOffset] = 7;
+        using var memory = new TestManager();
+        memory.Pointer->Is3DRenderingDisabled = true;
 
-        using (new ManagerFlagGuard((nint)memory, arm: true))
+        using (new ManagerFlagGuard(memory.Pointer, arm: true))
         {
-            memory[World3DConstants.ClearOnlyFlagOffset] = 3;
+            memory.Pointer->Is3DRenderingDisabled = false;
 
-            using (new ManagerFlagGuard((nint)memory, arm: false))
-                Assert.Equal(3, memory[World3DConstants.ClearOnlyFlagOffset]);
+            using (new ManagerFlagGuard(memory.Pointer, arm: false))
+                Assert.False(memory.Pointer->Is3DRenderingDisabled);
         }
 
-        Assert.Equal(3, memory[World3DConstants.ClearOnlyFlagOffset]);
+        // 원래 값 true로 복원하지 않고 외부에서 바꾼 false를 유지해야 한다.
+        Assert.False(memory.Pointer->Is3DRenderingDisabled);
+    }
+
+    [Fact]
+    public void ObserveOnlyGuard_DoesNotChangeUnownedManager()
+    {
+        using var memory = new TestManager();
+        memory.Pointer->Is3DRenderingDisabled = true;
+
+        using (new ManagerFlagGuard(memory.Pointer, arm: false))
+            Assert.True(memory.Pointer->Is3DRenderingDisabled);
+
+        Assert.True(memory.Pointer->Is3DRenderingDisabled);
+    }
+
+    [Fact]
+    public void Dispose_RestoresPreviousValueAfterException()
+    {
+        using var memory = new TestManager();
+
+        Assert.Throws<InvalidOperationException>((Action)(() =>
+        {
+            using var guard = new ManagerFlagGuard(memory.Pointer, arm: true);
+            Assert.True(memory.Pointer->Is3DRenderingDisabled);
+            throw new InvalidOperationException("Simulated render failure.");
+        }));
+
+        Assert.False(memory.Pointer->Is3DRenderingDisabled);
+    }
+
+    [Fact]
+    public void NullManager_DoesNothing()
+    {
+        using var armed = new ManagerFlagGuard(null, arm: true);
+        using var observeOnly = new ManagerFlagGuard(null, arm: false);
+    }
+
+    private sealed class TestManager : IDisposable
+    {
+        // Manager는 큰 구조체이므로 테스트 스택에 올리지 않는다.
+        public Manager* Pointer { get; private set; } = (Manager*)NativeMemory.AllocZeroed((nuint)sizeof(Manager));
+
+        public void Dispose()
+        {
+            NativeMemory.Free(this.Pointer);
+            this.Pointer = null;
+        }
     }
 }

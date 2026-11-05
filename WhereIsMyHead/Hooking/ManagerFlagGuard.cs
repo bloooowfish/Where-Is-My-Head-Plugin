@@ -1,4 +1,5 @@
 using System;
+using FFXIVClientStructs.FFXIV.Client.Graphics.Render;
 
 namespace WhereIsMyHead.Hooking;
 
@@ -7,48 +8,46 @@ internal sealed unsafe class ManagerFlagGuard : IDisposable
     private static readonly object Gate = new();
     private static Session activeSession;
 
-    private readonly byte* flag;
-    private readonly byte previous;
-    private readonly byte armed;
+    private readonly Manager* manager;
+    private readonly bool previous;
+    private readonly bool armed = true;
     private readonly bool active;
     private readonly bool suspended;
 
     private readonly record struct Session(
         nint Manager,
-        nint Flag,
-        byte Previous,
-        byte Armed,
+        bool Previous,
+        bool Armed,
         int ThreadId,
         bool Active);
 
-    public ManagerFlagGuard(nint manager, bool arm)
+    public ManagerFlagGuard(Manager* manager, bool arm)
     {
-        if (manager == 0)
+        if (manager == null)
             return;
 
-        this.flag = (byte*)manager + World3DConstants.ClearOnlyFlagOffset;
-        this.armed = 1;
+        this.manager = manager;
         var threadId = unchecked((int)NativeMethods.GetCurrentThreadId());
 
         lock (Gate)
         {
             if (arm)
             {
-                this.previous = *this.flag;
-                *this.flag = this.armed;
+                // 필드 위치는 ClientStructs의 타입 정의를 따르고 별도 오프셋을 보관하지 않는다.
+                this.previous = this.manager->Is3DRenderingDisabled;
+                this.manager->Is3DRenderingDisabled = this.armed;
                 this.active = true;
-                activeSession = new(manager, (nint)this.flag, this.previous, this.armed, threadId, true);
+                activeSession = new((nint)manager, this.previous, this.armed, threadId, true);
                 return;
             }
 
             if (activeSession.Active &&
-                activeSession.Manager == manager &&
-                activeSession.Flag == (nint)this.flag &&
+                activeSession.Manager == (nint)manager &&
                 activeSession.ThreadId == threadId &&
-                *this.flag == activeSession.Armed)
+                this.manager->Is3DRenderingDisabled == activeSession.Armed)
             {
                 this.previous = activeSession.Previous;
-                *this.flag = this.previous;
+                this.manager->Is3DRenderingDisabled = this.previous;
                 this.suspended = true;
             }
         }
@@ -58,26 +57,27 @@ internal sealed unsafe class ManagerFlagGuard : IDisposable
     {
         lock (Gate)
         {
-            if (this.suspended && this.flag != null)
+            if (this.suspended && this.manager != null)
             {
                 if (activeSession.Active &&
-                    activeSession.Flag == (nint)this.flag &&
+                    activeSession.Manager == (nint)this.manager &&
                     activeSession.ThreadId == unchecked((int)NativeMethods.GetCurrentThreadId()) &&
-                    *this.flag == this.previous)
+                    this.manager->Is3DRenderingDisabled == this.previous)
                 {
-                    *this.flag = this.armed;
+                    this.manager->Is3DRenderingDisabled = this.armed;
                 }
 
                 return;
             }
 
-            if (!this.active || this.flag == null)
+            if (!this.active || this.manager == null)
                 return;
 
-            if (*this.flag == this.armed)
-                *this.flag = this.previous;
+            // 게임이나 다른 코드가 값을 바꿨다면 그 변경을 덮어쓰지 않는다.
+            if (this.manager->Is3DRenderingDisabled == this.armed)
+                this.manager->Is3DRenderingDisabled = this.previous;
 
-            if (activeSession.Active && activeSession.Flag == (nint)this.flag)
+            if (activeSession.Active && activeSession.Manager == (nint)this.manager)
                 activeSession = default;
         }
     }

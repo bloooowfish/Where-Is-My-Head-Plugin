@@ -23,6 +23,28 @@ internal readonly record struct InternalHookResolverDecision(
 
 internal static unsafe class InternalHookSupport
 {
+    public static InternalHookResolverDecision ValidateFunctionPointer(nint address, ISigScanner sigScanner, string label)
+    {
+        // 함수 포인터는 실제 게임 주소다. 복사본 기반의 text 경계만 실제 주소로 옮긴다.
+        var delta = sigScanner.Module.BaseAddress - sigScanner.SearchBase;
+        return ValidateFunctionPointer(
+            address,
+            sigScanner.TextSectionBase + delta,
+            sigScanner.TextSectionBase + delta + sigScanner.TextSectionSize,
+            label);
+    }
+
+    internal static InternalHookResolverDecision ValidateFunctionPointer(nint address, nint textStart, nint textEnd, string label)
+    {
+        const string source = "source=FFXIVClientStructs";
+        if (address == 0)
+            return new(InstallState.Quarantined, 0, 0, DiagnosticCode.PatternNotFound, $"{source} reason=AddressUnresolved hook={label}");
+        if (!ContainsAddress(textStart, textEnd, address))
+            return new(InstallState.Quarantined, 0, 0, DiagnosticCode.RuntimeValidationFailed, $"{source} reason=OutsideText hook={label}");
+
+        return new(InstallState.Resolved, address, 0, DiagnosticCode.None, $"{source} reason=Resolved hook={label} target=0x{address:X}");
+    }
+
     public static nint ResolveRelativeAddress(nint nextInstruction, int rel32) =>
         nextInstruction + rel32;
 

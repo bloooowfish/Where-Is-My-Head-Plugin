@@ -11,7 +11,7 @@ public sealed class World3DObservationTests
     {
         var observation = new World3DObservation();
 
-        for (var i = 0; i < World3DObservation.ArmFrameThreshold; i++)
+        for (var i = 0; i < World3DObservation.ArmCallThreshold; i++)
             observation.Record(threadId: 123, manager: 0x1000, reentered: false);
 
         Assert.Equal(InstallState.Armed, observation.DecideInstallState());

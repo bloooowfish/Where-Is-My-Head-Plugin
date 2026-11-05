@@ -14,7 +14,6 @@ internal sealed class Configuration : IPluginConfiguration, IRuntimeConfiguratio
     public bool WorldSpaceUiEnabled { get; set; }
     public bool World3DEnabled { get; set; }
     public bool ShowDtrVram { get; set; } = true;
-    public bool ShowVerboseLog { get; set; }
 
     public RenderPolicy ToRenderPolicy() => new(
         this.Game2DUiEnabled,

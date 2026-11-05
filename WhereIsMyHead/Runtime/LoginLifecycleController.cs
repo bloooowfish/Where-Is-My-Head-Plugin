@@ -62,6 +62,7 @@ internal sealed class LoginLifecycleController : IDisposable
     private readonly IRuntimeConfiguration config;
     private readonly CancellationToken token;
     private readonly Action? openWindow;
+    private readonly Action<string>? activity;
     private bool started;
     private bool disposed;
 
@@ -70,13 +71,15 @@ internal sealed class LoginLifecycleController : IDisposable
         IRenderHookController renderHooks,
         IRuntimeConfiguration config,
         CancellationToken token,
-        Action? openWindow = null)
+        Action? openWindow = null,
+        Action<string>? activity = null)
     {
         this.source = source;
         this.renderHooks = renderHooks;
         this.config = config;
         this.token = token;
         this.openWindow = openWindow;
+        this.activity = activity;
     }
 
     public void Start()
@@ -126,6 +129,7 @@ internal sealed class LoginLifecycleController : IDisposable
 
         this.renderHooks.SetPolicy(RenderPolicy.AllEnabled);
         this.renderHooks.ResetObservation();
+        this.activity?.Invoke("[Lifecycle] Logged out; runtime rendering enabled. Saved settings retained.");
     }
 
     private void OnTerritoryChanged(uint territoryType)
@@ -135,6 +139,7 @@ internal sealed class LoginLifecycleController : IDisposable
             return;
 
         this.renderHooks.ResetObservation();
+        this.activity?.Invoke($"[Lifecycle] Territory changed ({territoryType}); hook observation restarted.");
     }
 
     private void ApplyLoggedInPolicy()
@@ -144,10 +149,17 @@ internal sealed class LoginLifecycleController : IDisposable
 
         this.renderHooks.InstallIfNeeded();
         if (this.config.AutoApplyAfterLogin)
+        {
             this.renderHooks.SetPolicy(new RenderPolicy(
                 this.config.Game2DUiEnabled,
                 this.config.WorldSpaceUiEnabled,
                 this.config.World3DEnabled));
+            this.activity?.Invoke("[Lifecycle] Logged in; saved rendering settings applied.");
+        }
+        else
+        {
+            this.activity?.Invoke("[Lifecycle] Logged in; automatic apply disabled. Runtime policy retained.");
+        }
         if (this.config.OpenOnLogin)
             this.openWindow?.Invoke();
     }

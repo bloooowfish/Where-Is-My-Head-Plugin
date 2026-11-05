@@ -23,15 +23,32 @@ internal sealed unsafe class WorldSpaceUiHookController : IRenderHookController,
     private const int FieldMarkerCount = 8;
 
     private readonly object gate = new();
+    private readonly HookDiagnosticsTracker diagnostics;
     private Hook<WorldSpaceUiUpdateDelegate>? hook;
     private WorldSpaceUiUpdateDelegate? detour;
     private WorldSpaceUiUpdateDelegate? original;
     private bool disposed;
 
-    public HookStatus Status { get; private set; } =
-        new(InstallState.NotScanned, PolicyState.DisabledByPolicy, DiagnosticCode.None);
+    public WorldSpaceUiHookController(PluginLogBuffer? activity = null)
+    {
+        this.diagnostics = new HookDiagnosticsTracker("WorldSpaceUI",
+            new(InstallState.NotScanned, PolicyState.DisabledByPolicy, DiagnosticCode.None), activity);
+    }
 
-    public string ResolverDiagnostics { get; private set; } = "Not scanned.";
+    public HookStatus Status
+    {
+        get { lock (this.gate) return this.diagnostics.Status; }
+    }
+
+    public string ResolverDiagnostics
+    {
+        get { lock (this.gate) return this.diagnostics.ResolverDiagnostics; }
+    }
+
+    public HookDiagnosticsSnapshot Diagnostics
+    {
+        get { lock (this.gate) return this.diagnostics.Snapshot(); }
+    }
 
     public void InstallIfNeeded()
     {
@@ -44,17 +61,19 @@ internal sealed unsafe class WorldSpaceUiHookController : IRenderHookController,
         try
         {
             var decision = WorldSpaceUiCandidateResolver.Resolve(PluginServices.SigScanner);
+            lock (this.gate)
+                this.diagnostics.RecordResolver(decision.Diagnostics);
             PluginServices.Log.Information("WorldSpaceUI resolver: {Diagnostics}", decision.Diagnostics);
             if (decision.State != InstallState.Resolved || decision.Address == 0)
             {
                 lock (this.gate)
                 {
-                    this.ResolverDiagnostics = decision.Diagnostics;
-                    this.Status = this.Status with
+                    this.diagnostics.SetStatus(this.diagnostics.Status with
                     {
                         InstallState = decision.State,
                         DiagnosticCode = decision.DiagnosticCode,
-                    };
+                    });
+                    this.diagnostics.RecordError(decision.DiagnosticCode, decision.Diagnostics);
                 }
 
                 return;
@@ -85,12 +104,11 @@ internal sealed unsafe class WorldSpaceUiHookController : IRenderHookController,
                 this.detour = localDetour;
                 this.hook = localHook;
                 this.original = localOriginal;
-                this.ResolverDiagnostics = decision.Diagnostics;
-                this.Status = this.Status with
+                this.diagnostics.SetStatus(this.diagnostics.Status with
                 {
                     InstallState = InstallState.Armed,
                     DiagnosticCode = DiagnosticCode.None,
-                };
+                });
             }
         }
         catch (Exception ex)
@@ -103,10 +121,10 @@ internal sealed unsafe class WorldSpaceUiHookController : IRenderHookController,
     {
         lock (this.gate)
         {
-            this.Status = this.Status with
+            this.diagnostics.SetStatus(this.diagnostics.Status with
             {
                 PolicyState = policy.WorldSpaceUiEnabled ? PolicyState.Enabled : PolicyState.DisabledByPolicy,
-            };
+            });
         }
     }
 
@@ -114,11 +132,11 @@ internal sealed unsafe class WorldSpaceUiHookController : IRenderHookController,
     {
         lock (this.gate)
         {
-            this.Status = this.Status with
+            this.diagnostics.SetStatus(this.diagnostics.Status with
             {
                 InstallState = this.hook is null ? InstallState.NotScanned : InstallState.Armed,
                 DiagnosticCode = DiagnosticCode.None,
-            };
+            });
         }
     }
 
@@ -131,7 +149,7 @@ internal sealed unsafe class WorldSpaceUiHookController : IRenderHookController,
                 return;
 
             this.disposed = true;
-            this.Status = this.Status with { PolicyState = PolicyState.Enabled };
+            this.diagnostics.SetStatus(this.diagnostics.Status with { PolicyState = PolicyState.Enabled });
             localHook = this.hook;
             this.hook = null;
         }
@@ -149,18 +167,24 @@ internal sealed unsafe class WorldSpaceUiHookController : IRenderHookController,
                 if (this.disposed)
                     return this.original?.Invoke(ui3DModule) ?? 0;
 
-                this.Status = this.Status with
+                this.diagnostics.RecordCall();
+                this.diagnostics.SetStatus(this.diagnostics.Status with
                 {
                     InstallState = InstallState.Armed,
                     DiagnosticCode = DiagnosticCode.None,
-                };
-                skip = this.Status.ShouldSkipWorldSpaceUiUpdate;
+                });
+                skip = this.diagnostics.Status.ShouldSkipWorldSpaceUiUpdate;
             }
 
             if (!skip)
                 return this.original?.Invoke(ui3DModule) ?? 0;
 
             ResetWorldSpaceUiState(ui3DModule);
+            if (ui3DModule != 0)
+            {
+                lock (this.gate)
+                    this.diagnostics.RecordSuppression();
+            }
             return 0;
         }
         catch (Exception ex)
@@ -194,14 +218,15 @@ internal sealed unsafe class WorldSpaceUiHookController : IRenderHookController,
 
     private void Quarantine(DiagnosticCode code, Exception ex)
     {
-        PluginServices.Log.Error(ex, "WorldSpaceUI hook quarantined: {Code}", code);
         lock (this.gate)
         {
-            this.Status = this.Status with
+            if (this.diagnostics.RecordError(code, $"{ex.GetType().Name}: {ex.Message}"))
+                PluginServices.Log.Error(ex, "WorldSpaceUI hook quarantined: {Code}", code);
+            this.diagnostics.SetStatus(this.diagnostics.Status with
             {
                 InstallState = InstallState.Quarantined,
                 DiagnosticCode = code,
-            };
+            });
         }
     }
 }

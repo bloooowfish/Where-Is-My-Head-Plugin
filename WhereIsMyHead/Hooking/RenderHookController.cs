@@ -5,9 +5,16 @@ namespace WhereIsMyHead.Hooking;
 
 internal sealed class RenderHookController : IRenderHookController, IDisposable
 {
-    public World3DHookController World3D { get; } = new();
-    public Game2DUiHookController Game2DUi { get; } = new();
-    public WorldSpaceUiHookController WorldSpaceUi { get; } = new();
+    public RenderHookController(PluginLogBuffer? activity = null)
+    {
+        this.World3D = new World3DHookController(activity);
+        this.Game2DUi = new Game2DUiHookController(activity);
+        this.WorldSpaceUi = new WorldSpaceUiHookController(activity);
+    }
+
+    public World3DHookController World3D { get; }
+    public Game2DUiHookController Game2DUi { get; }
+    public WorldSpaceUiHookController WorldSpaceUi { get; }
 
     public void InstallIfNeeded()
     {

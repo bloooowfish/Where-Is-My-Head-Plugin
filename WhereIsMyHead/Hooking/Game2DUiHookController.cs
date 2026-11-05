@@ -1,25 +1,39 @@
 using System;
-using System.Runtime.InteropServices;
 using Dalamud.Hooking;
+using FFXIVClientStructs.FFXIV.Client.UI;
 using WhereIsMyHead.Runtime;
 
 namespace WhereIsMyHead.Hooking;
 
-[UnmanagedFunctionPointer(CallingConvention.Winapi)]
-internal delegate void Game2DUiDrawDelegate(nint uiContext);
-
-internal sealed class Game2DUiHookController : IRenderHookController, IDisposable
+internal sealed unsafe class Game2DUiHookController : IRenderHookController, IDisposable
 {
     private readonly object gate = new();
-    private Hook<Game2DUiDrawDelegate>? hook;
-    private Game2DUiDrawDelegate? detour;
-    private Game2DUiDrawDelegate? original;
+    private readonly HookDiagnosticsTracker diagnostics;
+    private Hook<UIModule.Delegates.Draw2D>? hook;
+    private UIModule.Delegates.Draw2D? detour;
+    private UIModule.Delegates.Draw2D? original;
     private bool disposed;
 
-    public HookStatus Status { get; private set; } =
-        new(InstallState.NotScanned, PolicyState.Enabled, DiagnosticCode.None);
+    public Game2DUiHookController(PluginLogBuffer? activity = null)
+    {
+        this.diagnostics = new HookDiagnosticsTracker("Game2DUI",
+            new(InstallState.NotScanned, PolicyState.Enabled, DiagnosticCode.None), activity);
+    }
 
-    public string ResolverDiagnostics { get; private set; } = "Not scanned.";
+    public HookStatus Status
+    {
+        get { lock (this.gate) return this.diagnostics.Status; }
+    }
+
+    public string ResolverDiagnostics
+    {
+        get { lock (this.gate) return this.diagnostics.ResolverDiagnostics; }
+    }
+
+    public HookDiagnosticsSnapshot Diagnostics
+    {
+        get { lock (this.gate) return this.diagnostics.Snapshot(); }
+    }
 
     public void InstallIfNeeded()
     {
@@ -31,24 +45,28 @@ internal sealed class Game2DUiHookController : IRenderHookController, IDisposabl
 
         try
         {
-            var decision = Game2DUiCandidateResolver.Resolve(PluginServices.SigScanner);
+            // UIModule wrapper의 주소와 this 타입을 라이브러리 정의 그대로 사용한다.
+            var decision = InternalHookSupport.ValidateFunctionPointer(
+                (nint)UIModule.MemberFunctionPointers.Draw2D, PluginServices.SigScanner, "UIModule.Draw2D");
+            lock (this.gate)
+                this.diagnostics.RecordResolver(decision.Diagnostics);
             PluginServices.Log.Information("Game2DUI resolver: {Diagnostics}", decision.Diagnostics);
             if (decision.State != InstallState.Resolved || decision.Address == 0)
             {
                 lock (this.gate)
                 {
-                    this.ResolverDiagnostics = decision.Diagnostics;
-                    this.Status = this.Status with
+                    this.diagnostics.SetStatus(this.diagnostics.Status with
                     {
                         InstallState = decision.State,
                         DiagnosticCode = decision.DiagnosticCode,
-                    };
+                    });
+                    this.diagnostics.RecordError(decision.DiagnosticCode, decision.Diagnostics);
                 }
 
                 return;
             }
 
-            var localDetour = new Game2DUiDrawDelegate(this.Detour);
+            var localDetour = new UIModule.Delegates.Draw2D(this.Detour);
             var localHook = PluginServices.Interop.HookFromAddress(decision.Address, localDetour);
             var localOriginal = localHook.Original;
             try
@@ -73,12 +91,11 @@ internal sealed class Game2DUiHookController : IRenderHookController, IDisposabl
                 this.detour = localDetour;
                 this.hook = localHook;
                 this.original = localOriginal;
-                this.ResolverDiagnostics = decision.Diagnostics;
-                this.Status = this.Status with
+                this.diagnostics.SetStatus(this.diagnostics.Status with
                 {
                     InstallState = InstallState.Armed,
                     DiagnosticCode = DiagnosticCode.None,
-                };
+                });
             }
         }
         catch (Exception ex)
@@ -91,10 +108,10 @@ internal sealed class Game2DUiHookController : IRenderHookController, IDisposabl
     {
         lock (this.gate)
         {
-            this.Status = this.Status with
+            this.diagnostics.SetStatus(this.diagnostics.Status with
             {
                 PolicyState = policy.Game2DUiEnabled ? PolicyState.Enabled : PolicyState.DisabledByPolicy,
-            };
+            });
         }
     }
 
@@ -102,24 +119,24 @@ internal sealed class Game2DUiHookController : IRenderHookController, IDisposabl
     {
         lock (this.gate)
         {
-            this.Status = this.Status with
+            this.diagnostics.SetStatus(this.diagnostics.Status with
             {
                 InstallState = this.hook is null ? InstallState.NotScanned : InstallState.Armed,
                 DiagnosticCode = DiagnosticCode.None,
-            };
+            });
         }
     }
 
     public void Dispose()
     {
-        Hook<Game2DUiDrawDelegate>? localHook;
+        Hook<UIModule.Delegates.Draw2D>? localHook;
         lock (this.gate)
         {
             if (this.disposed)
                 return;
 
             this.disposed = true;
-            this.Status = this.Status with { PolicyState = PolicyState.Enabled };
+            this.diagnostics.SetStatus(this.diagnostics.Status with { PolicyState = PolicyState.Enabled });
             localHook = this.hook;
             this.hook = null;
         }
@@ -127,7 +144,7 @@ internal sealed class Game2DUiHookController : IRenderHookController, IDisposabl
         localHook?.Dispose();
     }
 
-    private void Detour(nint uiContext)
+    private void Detour(UIModule* uiModule)
     {
         try
         {
@@ -136,38 +153,45 @@ internal sealed class Game2DUiHookController : IRenderHookController, IDisposabl
             {
                 if (this.disposed)
                 {
-                    this.original?.Invoke(uiContext);
+                    this.original?.Invoke(uiModule);
                     return;
                 }
 
-                this.Status = this.Status with
+                this.diagnostics.RecordCall();
+                this.diagnostics.SetStatus(this.diagnostics.Status with
                 {
                     InstallState = InstallState.Armed,
                     DiagnosticCode = DiagnosticCode.None,
-                };
-                skip = this.Status.ShouldSkipGame2DUiDraw;
+                });
+                skip = this.diagnostics.Status.ShouldSkipGame2DUiDraw;
             }
 
             if (!skip)
-                this.original?.Invoke(uiContext);
+                this.original?.Invoke(uiModule);
+            else
+            {
+                lock (this.gate)
+                    this.diagnostics.RecordSuppression();
+            }
         }
         catch (Exception ex)
         {
             this.Quarantine(DiagnosticCode.DetourException, ex);
-            this.original?.Invoke(uiContext);
+            this.original?.Invoke(uiModule);
         }
     }
 
     private void Quarantine(DiagnosticCode code, Exception ex)
     {
-        PluginServices.Log.Error(ex, "Game2DUI hook quarantined: {Code}", code);
         lock (this.gate)
         {
-            this.Status = this.Status with
+            if (this.diagnostics.RecordError(code, $"{ex.GetType().Name}: {ex.Message}"))
+                PluginServices.Log.Error(ex, "Game2DUI hook quarantined: {Code}", code);
+            this.diagnostics.SetStatus(this.diagnostics.Status with
             {
                 InstallState = InstallState.Quarantined,
                 DiagnosticCode = code,
-            };
+            });
         }
     }
 }

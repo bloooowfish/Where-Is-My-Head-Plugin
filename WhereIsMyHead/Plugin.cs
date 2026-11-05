@@ -48,12 +48,14 @@ public sealed class Plugin : IDalamudPlugin
             ClientState);
 
         var uiBuilder = PluginInterface.UiBuilder;
+        // GPose에서도 렌더링 토글 창을 조작할 수 있도록 자동 숨김을 해제한다.
+        uiBuilder.DisableGposeUiHide = true;
 
         this.configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         this.logBuffer = new PluginLogBuffer();
-        this.renderHooks = new RenderHookController();
+        this.renderHooks = new RenderHookController(this.logBuffer);
         this.renderHooks.SetPolicy(this.configuration.ToRenderPolicy());
-        this.telemetry = new GpuTelemetryService(this.lifetimeCts.Token);
+        this.telemetry = new GpuTelemetryService(this.lifetimeCts.Token, this.logBuffer);
         this.dtr = new DtrVramEntry(this.telemetry, this.renderHooks.World3D, this.configuration);
         this.mainWindow = new MainWindow(this.configuration, this.renderHooks, this.telemetry, this.dtr, this.logBuffer);
         this.loginLifecycle = new LoginLifecycleController(
@@ -61,7 +63,8 @@ public sealed class Plugin : IDalamudPlugin
             this.renderHooks,
             this.configuration,
             this.lifetimeCts.Token,
-            this.mainWindow.Open);
+            this.mainWindow.Open,
+            this.logBuffer.Push);
 
         Commands.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
