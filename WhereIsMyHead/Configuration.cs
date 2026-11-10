@@ -1,5 +1,6 @@
 using System;
 using Dalamud.Configuration;
+using Dalamud.Game.ClientState.Keys;
 using WhereIsMyHead.Runtime;
 
 namespace WhereIsMyHead;
@@ -13,6 +14,7 @@ internal sealed class Configuration : IPluginConfiguration, IRuntimeConfiguratio
     public bool Game2DUiEnabled { get; set; } = true;
     public bool WorldSpaceUiEnabled { get; set; }
     public bool World3DEnabled { get; set; }
+    public VirtualKey World3DHotkey { get; set; } = VirtualKey.NO_KEY;
     public bool ShowDtrVram { get; set; } = true;
 
     public RenderPolicy ToRenderPolicy() => new(

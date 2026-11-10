@@ -24,6 +24,7 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] private static IFramework Framework { get; set; } = null!;
     [PluginService] private static IDtrBar DtrBar { get; set; } = null!;
     [PluginService] private static IClientState ClientState { get; set; } = null!;
+    [PluginService] private static IKeyState KeyState { get; set; } = null!;
 
     private readonly CancellationTokenSource lifetimeCts = new();
     private readonly Configuration configuration;
@@ -57,7 +58,7 @@ public sealed class Plugin : IDalamudPlugin
         this.renderHooks.SetPolicy(this.configuration.ToRenderPolicy());
         this.telemetry = new GpuTelemetryService(this.lifetimeCts.Token, this.logBuffer);
         this.dtr = new DtrVramEntry(this.telemetry, this.renderHooks.World3D, this.configuration);
-        this.mainWindow = new MainWindow(this.configuration, this.renderHooks, this.telemetry, this.dtr, this.logBuffer);
+        this.mainWindow = new MainWindow(this.configuration, this.renderHooks, this.telemetry, this.dtr, this.logBuffer, KeyState);
         this.loginLifecycle = new LoginLifecycleController(
             new DalamudLoginLifecycleSource(ClientState),
             this.renderHooks,
@@ -74,6 +75,7 @@ public sealed class Plugin : IDalamudPlugin
         uiBuilder.OpenConfigUi += this.mainWindow.Open;
         uiBuilder.OpenMainUi += this.mainWindow.Open;
         uiBuilder.Draw += this.mainWindow.Draw;
+        uiBuilder.HideUi += this.mainWindow.ResetHotkeyInput;
 
         this.logBuffer.Push("Plugin loaded.");
         _ = this.InitializeAsync();
@@ -91,6 +93,7 @@ public sealed class Plugin : IDalamudPlugin
         PluginServices.UiBuilder.OpenConfigUi -= this.mainWindow.Open;
         PluginServices.UiBuilder.OpenMainUi -= this.mainWindow.Open;
         PluginServices.UiBuilder.Draw -= this.mainWindow.Draw;
+        PluginServices.UiBuilder.HideUi -= this.mainWindow.ResetHotkeyInput;
 
         this.loginLifecycle.Dispose();
         this.dtr.Dispose();
