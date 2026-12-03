@@ -5,6 +5,7 @@
   "Description": "It help you save on electricity bills by blocking 3D rendering.",
   "InternalName": "WhereIsMyHead",
   "ApplicableVersion": "any",
+  "RepoUrl": "https://github.com/bloooowfish/Where-Is-My-Head-Plugin",
   "DalamudApiLevel": 15,
   "Tags": [ "rendering", "diagnostic" ]
 }
