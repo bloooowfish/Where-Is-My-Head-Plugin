@@ -16,6 +16,9 @@ internal sealed class RenderHookController : IRenderHookController, IDisposable
     public Game2DUiHookController Game2DUi { get; }
     public WorldSpaceUiHookController WorldSpaceUi { get; }
 
+    // 마지막으로 적용한 런타임 정책. 각 컨트롤러의 PolicyState와 같은 값을 가진다.
+    public RenderPolicy Policy { get; private set; } = RenderPolicy.Default;
+
     public void InstallIfNeeded()
     {
         this.World3D.InstallIfNeeded();
@@ -25,6 +28,7 @@ internal sealed class RenderHookController : IRenderHookController, IDisposable
 
     public void SetPolicy(RenderPolicy policy)
     {
+        this.Policy = policy;
         this.World3D.SetPolicy(policy);
         this.Game2DUi.SetPolicy(policy);
         this.WorldSpaceUi.SetPolicy(policy);

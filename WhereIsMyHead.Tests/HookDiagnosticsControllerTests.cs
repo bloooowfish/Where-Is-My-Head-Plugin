@@ -1,3 +1,4 @@
+using System;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Render;
@@ -95,4 +96,160 @@ public sealed unsafe class HookDiagnosticsControllerTests
             NativeMemory.Free(memory);
         }
     }
+
+    [Fact]
+    public void Game2D_DetourExceptionKeepsQuarantineUntilObservationReset()
+    {
+        TestPluginLog.Install();
+        using var controller = new Game2DUiHookController();
+        var draw = CreateDetour<UIModule.Delegates.Draw2D>(controller);
+        var originalCalls = 0;
+        SetOriginal(controller, new UIModule.Delegates.Draw2D(_ =>
+        {
+            if (++originalCalls == 1)
+                throw new InvalidOperationException("Simulated detour failure.");
+        }));
+
+        draw(null);
+        Assert.Equal(1, originalCalls);
+        Assert.Equal(InstallState.Quarantined, controller.Status.InstallState);
+
+        // 격리 중에는 OFF 정책이어도 원본을 그대로 그리고 상태를 Armed로 되돌리지 않는다.
+        controller.SetPolicy(new(false, true, true));
+        draw(null);
+        Assert.Equal(2, originalCalls);
+        Assert.Equal(InstallState.Quarantined, controller.Status.InstallState);
+        Assert.Equal(DiagnosticCode.DetourException, controller.Status.DiagnosticCode);
+        Assert.Equal(0, controller.Diagnostics.SuppressionCount);
+
+        controller.ResetObservation();
+        draw(null);
+        Assert.Equal(2, originalCalls);
+        Assert.Equal(InstallState.Armed, controller.Status.InstallState);
+        Assert.Equal(1, controller.Diagnostics.SuppressionCount);
+    }
+
+    [Fact]
+    public void WorldSpace_DetourExceptionKeepsQuarantineUntilObservationReset()
+    {
+        TestPluginLog.Install();
+        using var controller = new WorldSpaceUiHookController();
+        var update = CreateDetour<WorldSpaceUiUpdateDelegate>(controller);
+        var originalCalls = 0;
+        SetOriginal(controller, new WorldSpaceUiUpdateDelegate(_ =>
+        {
+            if (++originalCalls == 1)
+                throw new InvalidOperationException("Simulated detour failure.");
+            return 1;
+        }));
+
+        controller.SetPolicy(new(true, true, true));
+        Assert.Equal(0, update(0));
+        Assert.Equal(1, originalCalls);
+
+        controller.SetPolicy(new(true, false, true));
+        Assert.Equal(1, update(0));
+        Assert.Equal(2, originalCalls);
+        Assert.Equal(InstallState.Quarantined, controller.Status.InstallState);
+        Assert.Equal(DiagnosticCode.DetourException, controller.Status.DiagnosticCode);
+
+        controller.ResetObservation();
+        Assert.Equal(0, update(0));
+        Assert.Equal(2, originalCalls);
+        Assert.Equal(InstallState.Armed, controller.Status.InstallState);
+    }
+
+    [Fact]
+    public void World3D_DetourExceptionKeepsQuarantineUntilObservationReset()
+    {
+        TestPluginLog.Install();
+        using var controller = new World3DHookController();
+        var render = CreateDetour<Manager.Delegates.Render>(controller);
+        var originalCalls = 0;
+        SetOriginal(controller, new Manager.Delegates.Render(_ =>
+        {
+            if (++originalCalls == 1)
+                throw new InvalidOperationException("Simulated detour failure.");
+        }));
+        var memory = (Manager*)NativeMemory.AllocZeroed((nuint)sizeof(Manager));
+        try
+        {
+            render(memory);
+            Assert.Equal(1, originalCalls);
+            Assert.Equal(InstallState.Quarantined, controller.Status.InstallState);
+
+            // 관찰 기준치를 넘겨도 격리가 유지되어 3D 차단이 다시 무장되지 않는다.
+            for (var i = 0; i < World3DObservation.ArmCallThreshold; i++)
+                render(memory);
+            Assert.Equal(1 + (int)World3DObservation.ArmCallThreshold, originalCalls);
+            Assert.Equal(InstallState.Quarantined, controller.Status.InstallState);
+            Assert.Equal(DiagnosticCode.DetourException, controller.Status.DiagnosticCode);
+            Assert.Equal(0, controller.Diagnostics.SuppressionCount);
+            Assert.False(memory->Is3DRenderingDisabled);
+
+            controller.ResetObservation();
+            render(memory);
+            Assert.Equal(InstallState.Resolved, controller.Status.InstallState);
+            Assert.Equal(DiagnosticCode.None, controller.Status.DiagnosticCode);
+        }
+        finally
+        {
+            NativeMemory.Free(memory);
+        }
+    }
+
+    [Fact]
+    public void World3D_NestedRenderKeepsOuterReentrancyMarker()
+    {
+        using var controller = new World3DHookController();
+        var render = CreateDetour<Manager.Delegates.Render>(controller);
+        var marker = typeof(World3DHookController).GetField("reentrancyGuard", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var depth = 0;
+        bool? markerAfterNested = null;
+        SetOriginal(controller, new Manager.Delegates.Render(manager =>
+        {
+            if (depth++ != 0)
+                return;
+
+            render(manager);
+            markerAfterNested = (bool)marker.GetValue(null)!;
+        }));
+        var memory = (Manager*)NativeMemory.AllocZeroed((nuint)sizeof(Manager));
+        try
+        {
+            render(memory);
+
+            Assert.True(markerAfterNested);
+            Assert.False((bool)marker.GetValue(null)!);
+            Assert.Equal(DiagnosticCode.ReentrancyDetected, controller.Status.DiagnosticCode);
+        }
+        finally
+        {
+            NativeMemory.Free(memory);
+        }
+    }
+
+    [Fact]
+    public void World3D_ObservationErrorIsRecordedOnceWhileUnchanged()
+    {
+        using var controller = new World3DHookController();
+        var render = CreateDetour<Manager.Delegates.Render>(controller);
+
+        render(null);
+        var first = controller.Diagnostics.LastErrorUtc;
+        render(null);
+
+        Assert.Equal(DiagnosticCode.ManagerInstability, controller.Diagnostics.LastErrorCode);
+        Assert.NotNull(first);
+        Assert.Equal(first, controller.Diagnostics.LastErrorUtc);
+    }
+
+    private static T CreateDetour<T>(object controller)
+        where T : Delegate =>
+        controller.GetType().GetMethod("Detour", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .CreateDelegate<T>(controller);
+
+    private static void SetOriginal(object controller, Delegate original) =>
+        controller.GetType().GetField("original", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(controller, original);
 }

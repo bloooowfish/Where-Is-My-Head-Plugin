@@ -1,13 +1,7 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
-using Dalamud.Game.ClientState.Keys;
-using Dalamud.Plugin.Services;
-using FFXIVClientStructs.FFXIV.Client.System.Framework;
-using FFXIVClientStructs.FFXIV.Client.UI;
-using FFXIVClientStructs.FFXIV.Component.GUI;
+using Dalamud.Interface.Colors;
 using WhereIsMyHead.Gpu;
 using WhereIsMyHead.Hooking;
 using WhereIsMyHead.Runtime;
@@ -16,74 +10,83 @@ namespace WhereIsMyHead.Ui;
 
 internal sealed class MainWindow
 {
+    private const int RecentActivityLines = 100;
+    private static readonly TimeSpan CopyFeedbackDuration = TimeSpan.FromSeconds(2);
+
     private readonly Configuration configuration;
     private readonly RenderHookController renderHooks;
+    private readonly RenderControl renderControl;
+    private readonly HotkeyController hotkeys;
     private readonly GpuTelemetryService telemetry;
     private readonly DtrVramEntry dtr;
     private readonly PluginLogBuffer logBuffer;
-    private readonly IKeyState keyState;
-    private readonly HashSet<VirtualKey> keysHeldAtCaptureStart = [];
-    private VirtualKey[]? recordableKeys;
+    private PluginLogSnapshot? activity;
+    private bool activityShowsAll;
     private bool isOpen;
     private bool showAllActivity;
-    private bool recordingHotkey;
-    private bool wasHotkeyDown = true;
+    private bool autoScrollActivity = true;
+    private bool scrollActivityToBottom;
+    private DateTime? copiedAtUtc;
 
     public MainWindow(
         Configuration configuration,
         RenderHookController renderHooks,
+        RenderControl renderControl,
+        HotkeyController hotkeys,
         GpuTelemetryService telemetry,
         DtrVramEntry dtr,
-        PluginLogBuffer logBuffer,
-        IKeyState keyState)
+        PluginLogBuffer logBuffer)
     {
         this.configuration = configuration;
         this.renderHooks = renderHooks;
+        this.renderControl = renderControl;
+        this.hotkeys = hotkeys;
         this.telemetry = telemetry;
         this.dtr = dtr;
         this.logBuffer = logBuffer;
-        this.keyState = keyState;
     }
 
     public void Open() => this.isOpen = true;
 
-    public void ResetHotkeyInput()
-    {
-        this.recordingHotkey = false;
-        this.wasHotkeyDown = true;
-    }
+    public void Toggle() => this.isOpen = !this.isOpen;
+
+    public void ResetHotkeyInput() => this.hotkeys.ResetInput();
 
     public void Draw()
     {
         // 플러그인 창을 닫아도 단축키 입력은 계속 처리한다.
-        this.UpdateWorld3DHotkey();
+        this.hotkeys.Update();
         if (!this.isOpen)
+        {
+            this.hotkeys.CancelRecording();
             return;
+        }
 
         ImGui.SetNextWindowSize(new Vector2(940, 560), ImGuiCond.FirstUseEver);
         if (!ImGui.Begin(UiText.WindowTitle, ref this.isOpen))
         {
-            this.recordingHotkey = false;
+            this.hotkeys.CancelRecording();
             ImGui.End();
             return;
         }
 
-        if (!this.isOpen || !ImGui.IsWindowFocused())
-            this.recordingHotkey = false;
+        if (!this.isOpen || !ImGui.IsWindowFocused(ImGuiFocusedFlags.RootAndChildWindows))
+            this.hotkeys.CancelRecording();
 
         this.DrawRenderPolicyCheckboxes();
+        this.DrawHotkeyConflict();
+        this.DrawGame2DUiNotice();
         var gpu = this.telemetry.Snapshot;
         ImGui.TextUnformatted(gpu.Available
             ? $"VRAM usage: {gpu.VramMb:N0} MB / budget: {gpu.BudgetMb:N0} MB"
             : $"VRAM unavailable: {gpu.Status}");
         if (ImGui.Button("Manual DXGI Trim"))
         {
-            if (this.telemetry.RequestTrim(out var message))
-                this.dtr.RecordTrimRequest();
+            this.telemetry.RequestTrim(out var message);
             this.logBuffer.Push(message);
         }
 
-        ImGui.TextWrapped(UiText.TrimHelp);
+        DrawHelp(UiText.TrimHelp);
 
         // 한 번의 그리기에서는 각 훅 상태를 한 번만 읽어 같은 값으로 표시한다.
         var world3D = this.renderHooks.World3D.Diagnostics;
@@ -98,7 +101,7 @@ internal sealed class MainWindow
             DiagnosticPresentation.PolicyMismatch(this.configuration.WorldSpaceUiEnabled, worldSpace))
         {
             if (ImGui.Button("Apply saved settings"))
-                this.ApplyRenderPolicy("Saved rendering settings requested.");
+                this.renderControl.ApplySaved("window");
         }
 
         this.DrawSettings();
@@ -113,14 +116,58 @@ internal sealed class MainWindow
             DrawDeveloperDetails("3D world", world3D);
         }
 
+        this.hotkeys.EndFrame();
         ImGui.End();
     }
+
+    private static void DrawWrapped(Vector4 color, string text)
+    {
+        ImGui.PushStyleColor(ImGuiCol.Text, color);
+        ImGui.TextWrapped(text);
+        ImGui.PopStyleColor();
+    }
+
+    private static void DrawHelp(string text) => DrawWrapped(ImGuiColors.DalamudGrey, text);
 
     private static void DrawWarning(string area, bool requested, HookDiagnosticsSnapshot diagnostics)
     {
         var warning = DiagnosticPresentation.Warning(requested, diagnostics);
-        if (warning is not null)
-            ImGui.TextWrapped($"Warning - {area}: {warning}");
+        if (warning is null)
+            return;
+
+        var color = DiagnosticPresentation.HasCurrentFailure(diagnostics)
+            ? ImGuiColors.DalamudRed
+            : ImGuiColors.DalamudYellow;
+        DrawWrapped(color, $"Warning - {area}: {warning}");
+    }
+
+    private void DrawRenderPolicyCheckboxes()
+    {
+        this.DrawAreaCheckbox(RenderArea.Game2DUi);
+        this.DrawAreaCheckbox(RenderArea.WorldSpaceUi);
+        this.DrawAreaCheckbox(RenderArea.World3D);
+        ImGui.SameLine();
+        this.hotkeys.DrawBinding(HotkeyAction.ToggleWorld3D);
+    }
+
+    private void DrawAreaCheckbox(RenderArea area)
+    {
+        var enabled = this.renderControl.SavedPolicy.IsEnabled(area);
+        if (ImGui.Checkbox(RenderPolicy.Label(area), ref enabled))
+            this.renderControl.Set(area, enabled, "window");
+    }
+
+    private void DrawGame2DUiNotice()
+    {
+        if (this.renderControl.RuntimePolicy.Game2DUiEnabled)
+            return;
+
+        var restore = this.hotkeys.Get(HotkeyAction.RestoreAll);
+        DrawWrapped(ImGuiColors.DalamudOrange, restore.IsSet
+            ? "Game 2D UI is OFF: chat, hotbars and the server info bar are hidden. " +
+              $"Turn it back on here or with the restore-all hotkey ({this.hotkeys.Describe(HotkeyAction.RestoreAll)})."
+            : "Game 2D UI is OFF: chat, hotbars and the server info bar are hidden. " +
+              "Turn it back on here, or set a restore-all hotkey in Settings to recover without this window.");
     }
 
     private void DrawSettings()
@@ -152,6 +199,21 @@ internal sealed class MainWindow
             this.configuration.Save();
             this.logBuffer.Push($"Open on login {(openOnLogin ? "enabled" : "disabled")}");
         }
+
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("Restore all rendering:");
+        ImGui.SameLine();
+        this.hotkeys.DrawBinding(HotkeyAction.RestoreAll);
+        DrawHelp(UiText.RestoreAllHelp);
+        DrawHelp(UiText.HotkeyHelp);
+    }
+
+    // Settings가 접혀 있어도 보이도록 체크박스 바로 아래에 표시한다.
+    private void DrawHotkeyConflict()
+    {
+        var world3DHotkey = this.hotkeys.Get(HotkeyAction.ToggleWorld3D);
+        if (world3DHotkey.IsSet && world3DHotkey == this.hotkeys.Get(HotkeyAction.RestoreAll))
+            DrawWrapped(ImGuiColors.DalamudYellow, "The 3D world and restore-all hotkeys are the same key; both actions run together.");
     }
 
     private void DrawDiagnostics(
@@ -179,15 +241,13 @@ internal sealed class MainWindow
             ImGui.EndTable();
         }
 
-        ImGui.TextWrapped(UiText.CounterHelp);
-        if (world3D.ObservationTarget > 0)
-            ImGui.TextWrapped($"3D world observation: {world3D.ObservationCount:N0} / {world3D.ObservationTarget:N0} calls.");
+        DrawHelp(UiText.CounterHelp);
         DrawError("Game 2D UI", game2D, now);
         DrawError("World-space UI", worldSpace, now);
         DrawError("3D world", world3D, now);
         var sampleAge = gpu.SampledAtUtc is null ? "unavailable" : DiagnosticPresentation.Age(gpu.SampledAtUtc, now);
         ImGui.TextWrapped($"GPU telemetry: {gpu.Status}. Sample age: {sampleAge}.");
-        ImGui.TextWrapped(UiText.BudgetHelp);
+        DrawHelp(UiText.BudgetHelp);
     }
 
     private static void DrawDiagnosticRow(string area, bool requested, HookDiagnosticsSnapshot diagnostics, DateTime now)
@@ -216,7 +276,8 @@ internal sealed class MainWindow
         var current = DiagnosticPresentation.HasCurrentFailure(diagnostics) &&
             diagnostics.LastErrorCode == diagnostics.Status.DiagnosticCode;
         var label = current ? "Latest error (current failure)" : "Previous error (retained)";
-        ImGui.TextWrapped($"{area} - {label}: {diagnostics.LastErrorCode}; " +
+        DrawWrapped(current ? ImGuiColors.DalamudRed : ImGuiColors.DalamudGrey,
+            $"{area} - {label}: {diagnostics.LastErrorCode}; " +
             $"{diagnostics.LastErrorUtc.Value.ToLocalTime():yyyy-MM-dd HH:mm:ss} ({DiagnosticPresentation.Age(diagnostics.LastErrorUtc, now)}). " +
             (diagnostics.LastErrorMessage ?? "No error details recorded."));
     }
@@ -233,18 +294,37 @@ internal sealed class MainWindow
 
     private void DrawActivityLog()
     {
-        ImGui.Checkbox("Show all retained entries (up to 1,000)", ref this.showAllActivity);
-        var lines = this.logBuffer.Snapshot(this.showAllActivity ? 1000 : 100);
+        ImGui.Checkbox($"Show all retained entries (up to {PluginLogBuffer.Capacity:N0})", ref this.showAllActivity);
+        ImGui.SameLine();
+        // 다시 켠 프레임에는 현재 위치와 관계없이 맨 아래로 한 번 이동한다.
+        if (ImGui.Checkbox("Auto-scroll", ref this.autoScrollActivity) && this.autoScrollActivity)
+            this.scrollActivityToBottom = true;
+
+        var snapshot = this.RefreshActivity();
         if (ImGui.Button("Copy displayed entries"))
-            ImGui.SetClipboardText(string.Join(Environment.NewLine, lines));
+        {
+            ImGui.SetClipboardText(string.Join(Environment.NewLine, snapshot.Lines));
+            this.copiedAtUtc = DateTime.UtcNow;
+        }
+
         ImGui.SameLine();
         if (ImGui.Button("Clear activity log"))
         {
             this.logBuffer.Clear();
-            lines = [];
+            snapshot = this.RefreshActivity();
         }
 
-        ImGui.TextUnformatted(this.showAllActivity ? "All retained entries" : "Latest 100 entries");
+        if (this.copiedAtUtc is { } copiedAt && DateTime.UtcNow - copiedAt < CopyFeedbackDuration)
+        {
+            ImGui.SameLine();
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextColored(ImGuiColors.HealerGreen, "Copied");
+        }
+
+        var lines = snapshot.Lines;
+        ImGui.TextUnformatted(lines.Length == snapshot.TotalCount
+            ? $"Showing all {lines.Length:N0} entries"
+            : $"Showing latest {lines.Length:N0} of {snapshot.TotalCount:N0} entries");
         if (ImGui.BeginChild("ActivityLines", new Vector2(0, 220), true))
         {
             if (lines.Length == 0)
@@ -253,133 +333,30 @@ internal sealed class MainWindow
             foreach (var line in lines)
                 ImGui.TextUnformatted(line);
             ImGui.PopTextWrapPos();
+
+            // 맨 아래를 보고 있을 때만 새 기록을 따라 내려가고, 위로 올려 읽는 중에는 위치를 유지한다.
+            // UI 배율과 부동소수점 오차로 맨 아래에서도 몇 픽셀 모자랄 수 있어 여유를 둔다.
+            if (this.scrollActivityToBottom ||
+                (this.autoScrollActivity && ImGui.GetScrollY() >= ImGui.GetScrollMaxY() - 2.0f))
+                ImGui.SetScrollHereY(1.0f);
+            this.scrollActivityToBottom = false;
         }
 
         ImGui.EndChild();
     }
 
-    private void DrawRenderPolicyCheckboxes()
+    // 로그가 바뀌었거나 표시 범위를 바꿨을 때만 복사본을 새로 만든다.
+    private PluginLogSnapshot RefreshActivity()
     {
-        var game2DUiEnabled = this.configuration.Game2DUiEnabled;
-        if (ImGui.Checkbox("Game 2D UI", ref game2DUiEnabled))
+        if (this.activity is not { } cached ||
+            cached.Version != this.logBuffer.Version ||
+            this.activityShowsAll != this.showAllActivity)
         {
-            this.configuration.Game2DUiEnabled = game2DUiEnabled;
-            this.ApplyRenderPolicy($"Game 2D UI {(game2DUiEnabled ? "ON" : "OFF")} requested.");
+            cached = this.logBuffer.Snapshot(this.showAllActivity ? PluginLogBuffer.Capacity : RecentActivityLines);
+            this.activity = cached;
+            this.activityShowsAll = this.showAllActivity;
         }
 
-        var worldSpaceUiEnabled = this.configuration.WorldSpaceUiEnabled;
-        if (ImGui.Checkbox("World-space UI", ref worldSpaceUiEnabled))
-        {
-            this.configuration.WorldSpaceUiEnabled = worldSpaceUiEnabled;
-            this.ApplyRenderPolicy($"World-space UI {(worldSpaceUiEnabled ? "ON" : "OFF")} requested.");
-        }
-
-        var world3DEnabled = this.configuration.World3DEnabled;
-        if (ImGui.Checkbox("3D world", ref world3DEnabled))
-            this.SetWorld3DEnabled(world3DEnabled);
-
-        ImGui.SameLine();
-        this.DrawWorld3DHotkey();
-    }
-
-    private void DrawWorld3DHotkey()
-    {
-        if (this.recordingHotkey)
-        {
-            ImGui.AlignTextToFramePadding();
-            ImGui.TextUnformatted("Press a key (Esc to cancel)");
-            foreach (var key in this.recordableKeys!)
-            {
-                if (!this.keyState[key])
-                    this.keysHeldAtCaptureStart.Remove(key);
-                else if (!this.keysHeldAtCaptureStart.Contains(key))
-                {
-                    this.recordingHotkey = false;
-                    if (key != VirtualKey.ESCAPE)
-                        this.SaveWorld3DHotkey(key);
-                    break;
-                }
-            }
-
-            return;
-        }
-
-        var hotkey = this.configuration.World3DHotkey;
-        var label = hotkey == VirtualKey.NO_KEY ? "Set Hotkey" : $"Hotkey: {hotkey.GetFancyName()}";
-        if (ImGui.Button($"{label}###World3DHotkey"))
-        {
-            this.recordableKeys ??= this.keyState.GetValidVirtualKeys()
-                .Concat(this.keyState.GetExtendedVirtualKeys())
-                .Where(key => key == VirtualKey.ESCAPE || IsAssignableHotkey(key))
-                .Distinct()
-                .OrderBy(key => key != VirtualKey.ESCAPE)
-                .ToArray();
-            this.keysHeldAtCaptureStart.Clear();
-            foreach (var key in this.recordableKeys)
-            {
-                if (this.keyState[key])
-                    this.keysHeldAtCaptureStart.Add(key);
-            }
-
-            this.recordingHotkey = true;
-        }
-
-        if (hotkey != VirtualKey.NO_KEY)
-        {
-            ImGui.SameLine();
-            if (ImGui.Button("Clear##World3DHotkey"))
-                this.SaveWorld3DHotkey(VirtualKey.NO_KEY);
-        }
-    }
-
-    private static bool IsAssignableHotkey(VirtualKey key) => key is not (
-        VirtualKey.NO_KEY or VirtualKey.ESCAPE or
-        VirtualKey.LBUTTON or VirtualKey.RBUTTON or VirtualKey.MBUTTON or VirtualKey.XBUTTON1 or VirtualKey.XBUTTON2 or
-        VirtualKey.SHIFT or VirtualKey.LSHIFT or VirtualKey.RSHIFT or
-        VirtualKey.CONTROL or VirtualKey.LCONTROL or VirtualKey.RCONTROL or
-        VirtualKey.MENU or VirtualKey.LMENU or VirtualKey.RMENU or VirtualKey.LWIN or VirtualKey.RWIN);
-
-    private void SaveWorld3DHotkey(VirtualKey key)
-    {
-        this.configuration.World3DHotkey = key;
-        this.configuration.Save();
-        this.wasHotkeyDown = true;
-    }
-
-    private unsafe void UpdateWorld3DHotkey()
-    {
-        var key = this.configuration.World3DHotkey;
-        if (!IsAssignableHotkey(key) ||
-            (!this.keyState.IsVirtualKeyValid(key) && !this.keyState.IsExtendedVirtualKeyValid(key)))
-            return;
-
-        var isDown = this.keyState[key];
-        var pressed = isDown && !this.wasHotkeyDown;
-        this.wasHotkeyDown = isDown;
-        if (!pressed || this.recordingHotkey || !PluginServices.ClientState.IsLoggedIn || ImGui.GetIO().WantTextInput)
-            return;
-
-        var framework = Framework.Instance();
-        if (framework == null || framework->WindowInactive)
-            return;
-
-        var atkModule = RaptureAtkModule.Instance();
-        if (atkModule == null || AtkModule.MemberFunctionPointers.IsTextInputActive == null || atkModule->IsTextInputActive())
-            return;
-
-        this.SetWorld3DEnabled(!this.configuration.World3DEnabled);
-    }
-
-    private void SetWorld3DEnabled(bool enabled)
-    {
-        this.configuration.World3DEnabled = enabled;
-        this.ApplyRenderPolicy($"3D world {(enabled ? "ON" : "OFF")} requested.");
-    }
-
-    private void ApplyRenderPolicy(string logLine)
-    {
-        this.configuration.Save();
-        this.renderHooks.SetPolicy(this.configuration.ToRenderPolicy());
-        this.logBuffer.Push(logLine);
+        return cached;
     }
 }

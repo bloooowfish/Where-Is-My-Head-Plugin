@@ -108,6 +108,47 @@ public sealed class LoginLifecycleControllerTests
         Assert.Null(world.LastPolicy);
     }
 
+    [Fact]
+    public void InitialPolicy_WhenAutoApplyEnabled_UsesSavedSettings()
+    {
+        var config = new FakeRuntimeConfiguration
+        {
+            Game2DUiEnabled = false,
+            WorldSpaceUiEnabled = true,
+            World3DEnabled = false,
+            AutoApplyAfterLogin = true,
+        };
+
+        Assert.Equal(new RenderPolicy(false, true, false), LoginLifecycleController.InitialPolicy(config));
+    }
+
+    [Fact]
+    public void InitialPolicy_WhenAutoApplyDisabled_StartsAllEnabledLikeRelogin()
+    {
+        var config = new FakeRuntimeConfiguration
+        {
+            Game2DUiEnabled = false,
+            World3DEnabled = false,
+            AutoApplyAfterLogin = false,
+        };
+
+        Assert.Equal(RenderPolicy.AllEnabled, LoginLifecycleController.InitialPolicy(config));
+    }
+
+    [Fact]
+    public void Start_WhenAutoApplyDisabled_RetainsRuntimePolicy()
+    {
+        var source = new FakeLoginLifecycleSource { IsLoggedIn = true };
+        var world = new FakeWorld3DController();
+        var config = new FakeRuntimeConfiguration { World3DEnabled = false, AutoApplyAfterLogin = false };
+        using var controller = new LoginLifecycleController(source, world, config, CancellationToken.None);
+
+        controller.Start();
+
+        Assert.Equal(1, world.InstallCalls);
+        Assert.Null(world.LastPolicy);
+    }
+
     private sealed class FakeLoginLifecycleSource : ILoginLifecycleSource
     {
         public event Action? Login;

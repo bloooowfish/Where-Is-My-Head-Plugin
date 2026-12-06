@@ -37,6 +37,8 @@ internal sealed class GpuTelemetryService : IDisposable
 
     public event Action<GpuTelemetrySnapshot>? SnapshotChanged;
 
+    public event Action? TrimRequested;
+
     public GpuTelemetrySnapshot Snapshot
     {
         get
@@ -80,6 +82,7 @@ internal sealed class GpuTelemetryService : IDisposable
         var trim = (delegate* unmanaged[Stdcall]<nint, void>)vtbl[ComGuids.IdxgiDevice3TrimIndex];
         trim(this.dxgiDevice3);
         message = "DXGI Trim requested. Driver may defer actual memory release.";
+        this.TrimRequested?.Invoke();
         return true;
     }
 

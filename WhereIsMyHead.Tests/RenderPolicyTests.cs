@@ -48,4 +48,16 @@ public sealed class RenderPolicyTests
         Assert.False(status.ShouldSkipGame2DUiDraw);
         Assert.False(status.ShouldSkipWorldSpaceUiUpdate);
     }
+
+    [Fact]
+    public void With_ChangesOnlyRequestedArea()
+    {
+        var policy = RenderPolicy.AllEnabled.With(RenderArea.World3D, false);
+
+        Assert.Equal(new RenderPolicy(true, true, false), policy);
+        Assert.False(policy.IsEnabled(RenderArea.World3D));
+        Assert.True(policy.IsEnabled(RenderArea.Game2DUi));
+        Assert.Equal(new RenderPolicy(false, true, false), policy.With(RenderArea.Game2DUi, false));
+        Assert.Equal(new RenderPolicy(true, false, false), policy.With(RenderArea.WorldSpaceUi, false));
+    }
 }

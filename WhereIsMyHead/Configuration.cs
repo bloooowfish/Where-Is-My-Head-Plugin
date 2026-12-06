@@ -2,6 +2,7 @@ using System;
 using Dalamud.Configuration;
 using Dalamud.Game.ClientState.Keys;
 using WhereIsMyHead.Runtime;
+using WhereIsMyHead.Ui;
 
 namespace WhereIsMyHead;
 
@@ -15,12 +16,29 @@ internal sealed class Configuration : IPluginConfiguration, IRuntimeConfiguratio
     public bool WorldSpaceUiEnabled { get; set; }
     public bool World3DEnabled { get; set; }
     public VirtualKey World3DHotkey { get; set; } = VirtualKey.NO_KEY;
+    // 기존 설정 파일에는 없으므로 기본값 None(조합키 없음)으로 읽힌다.
+    public HotkeyModifiers World3DHotkeyModifiers { get; set; }
+    public VirtualKey RestoreAllHotkey { get; set; } = VirtualKey.NO_KEY;
+    public HotkeyModifiers RestoreAllHotkeyModifiers { get; set; }
     public bool ShowDtrVram { get; set; } = true;
 
-    public RenderPolicy ToRenderPolicy() => new(
-        this.Game2DUiEnabled,
-        this.WorldSpaceUiEnabled,
-        this.World3DEnabled);
+    public RenderPolicy ToRenderPolicy() => RenderPolicy.FromConfiguration(this);
+
+    public void SetEnabled(RenderArea area, bool enabled)
+    {
+        switch (area)
+        {
+            case RenderArea.Game2DUi:
+                this.Game2DUiEnabled = enabled;
+                break;
+            case RenderArea.WorldSpaceUi:
+                this.WorldSpaceUiEnabled = enabled;
+                break;
+            case RenderArea.World3D:
+                this.World3DEnabled = enabled;
+                break;
+        }
+    }
 
     public void Save() => PluginServices.PluginInterface.SavePluginConfig(this);
 }

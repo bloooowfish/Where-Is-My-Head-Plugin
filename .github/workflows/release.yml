@@ -63,7 +63,7 @@ jobs:
         shell: pwsh
         run: |
           $version = '${{ steps.version.outputs.version }}'
-          $zipPath = Join-Path $PWD 'WhereIsMyHead\bin\x64\Release\WhereIsMyHead\latest.zip'
+          $zipPath = Join-Path $PWD 'WhereIsMyHead\bin\Release\WhereIsMyHead\latest.zip'
           if (-not (Test-Path -LiteralPath $zipPath)) {
             throw "Build did not produce expected package: $zipPath"
           }

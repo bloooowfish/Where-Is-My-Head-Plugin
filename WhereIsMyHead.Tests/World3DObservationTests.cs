@@ -54,5 +54,16 @@ public sealed class World3DObservationTests
         Assert.Equal(InstallState.Resolved, observation.DecideInstallState());
         Assert.Equal(DiagnosticCode.None, observation.DiagnosticCode);
     }
-}
 
+    [Fact]
+    public void ObservationCount_StopsAtThreshold()
+    {
+        var observation = new World3DObservation();
+
+        for (var i = 0; i < World3DObservation.ArmCallThreshold * 3; i++)
+            observation.Record(threadId: 123, manager: 0x1000, reentered: false);
+
+        Assert.Equal(World3DObservation.ArmCallThreshold, observation.ObservationCount);
+        Assert.Equal(InstallState.Armed, observation.DecideInstallState());
+    }
+}

@@ -32,7 +32,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: WhereIsMyHead
-          path: .\WhereIsMyHead\bin\x64\Release\WhereIsMyHead\*
+          path: .\WhereIsMyHead\bin\Release\WhereIsMyHead\*
           if-no-files-found: error
           retention-days: 1
 

@@ -12,6 +12,8 @@ internal sealed unsafe class Game2DUiHookController : IRenderHookController, IDi
     private Hook<UIModule.Delegates.Draw2D>? hook;
     private UIModule.Delegates.Draw2D? detour;
     private UIModule.Delegates.Draw2D? original;
+    private bool installing;
+    private bool faulted;
     private bool disposed;
 
     public Game2DUiHookController(PluginLogBuffer? activity = null)
@@ -39,8 +41,10 @@ internal sealed unsafe class Game2DUiHookController : IRenderHookController, IDi
     {
         lock (this.gate)
         {
-            if (this.disposed || this.hook is not null)
+            // 동시에 들어온 두 번째 호출이 같은 주소에 훅을 하나 더 만들지 않게 한다.
+            if (this.disposed || this.hook is not null || this.installing)
                 return;
+            this.installing = true;
         }
 
         try
@@ -80,27 +84,38 @@ internal sealed unsafe class Game2DUiHookController : IRenderHookController, IDi
                 return;
             }
 
+            var disposeAfterUnlock = false;
             lock (this.gate)
             {
                 if (this.disposed)
                 {
-                    localHook.Dispose();
-                    return;
+                    // 설치 도중 해제되었다면 훅을 버린다. Dispose()와 같이 잠금 밖에서 해제한다.
+                    disposeAfterUnlock = true;
                 }
-
-                this.detour = localDetour;
-                this.hook = localHook;
-                this.original = localOriginal;
-                this.diagnostics.SetStatus(this.diagnostics.Status with
+                else
                 {
-                    InstallState = InstallState.Armed,
-                    DiagnosticCode = DiagnosticCode.None,
-                });
+                    this.detour = localDetour;
+                    this.hook = localHook;
+                    this.original = localOriginal;
+                    this.diagnostics.SetStatus(this.diagnostics.Status with
+                    {
+                        InstallState = InstallState.Armed,
+                        DiagnosticCode = DiagnosticCode.None,
+                    });
+                }
             }
+
+            if (disposeAfterUnlock)
+                localHook.Dispose();
         }
         catch (Exception ex)
         {
             this.Quarantine(DiagnosticCode.CreateHookFailed, ex);
+        }
+        finally
+        {
+            lock (this.gate)
+                this.installing = false;
         }
     }
 
@@ -119,6 +134,8 @@ internal sealed unsafe class Game2DUiHookController : IRenderHookController, IDi
     {
         lock (this.gate)
         {
+            // Detour 예외로 격리된 훅은 지역 이동·로그아웃 때 한 번 다시 시도한다.
+            this.faulted = false;
             this.diagnostics.SetStatus(this.diagnostics.Status with
             {
                 InstallState = this.hook is null ? InstallState.NotScanned : InstallState.Armed,
@@ -146,38 +163,38 @@ internal sealed unsafe class Game2DUiHookController : IRenderHookController, IDi
 
     private void Detour(UIModule* uiModule)
     {
+        var originalInvoked = false;
         try
         {
-            bool skip;
+            var skip = false;
             lock (this.gate)
             {
-                if (this.disposed)
+                // 해제 중이거나 격리된 훅은 상태를 덮어쓰지 않고 원본만 호출한다.
+                if (!this.disposed && !this.faulted)
                 {
-                    this.original?.Invoke(uiModule);
-                    return;
+                    this.diagnostics.RecordCall();
+                    this.diagnostics.SetStatus(this.diagnostics.Status with
+                    {
+                        InstallState = InstallState.Armed,
+                        DiagnosticCode = DiagnosticCode.None,
+                    });
+                    skip = this.diagnostics.Status.ShouldSkipGame2DUiDraw;
+                    if (skip)
+                        this.diagnostics.RecordSuppression();
                 }
-
-                this.diagnostics.RecordCall();
-                this.diagnostics.SetStatus(this.diagnostics.Status with
-                {
-                    InstallState = InstallState.Armed,
-                    DiagnosticCode = DiagnosticCode.None,
-                });
-                skip = this.diagnostics.Status.ShouldSkipGame2DUiDraw;
             }
 
             if (!skip)
-                this.original?.Invoke(uiModule);
-            else
             {
-                lock (this.gate)
-                    this.diagnostics.RecordSuppression();
+                originalInvoked = true;
+                this.original?.Invoke(uiModule);
             }
         }
         catch (Exception ex)
         {
             this.Quarantine(DiagnosticCode.DetourException, ex);
-            this.original?.Invoke(uiModule);
+            if (!originalInvoked)
+                this.original?.Invoke(uiModule);
         }
     }
 
@@ -185,6 +202,8 @@ internal sealed unsafe class Game2DUiHookController : IRenderHookController, IDi
     {
         lock (this.gate)
         {
+            if (code == DiagnosticCode.DetourException)
+                this.faulted = true;
             if (this.diagnostics.RecordError(code, $"{ex.GetType().Name}: {ex.Message}"))
                 PluginServices.Log.Error(ex, "Game2DUI hook quarantined: {Code}", code);
             this.diagnostics.SetStatus(this.diagnostics.Status with

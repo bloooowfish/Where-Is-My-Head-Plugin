@@ -73,13 +73,13 @@ public sealed class HookDiagnosticsTrackerTests
             tracker.RecordCall();
         }
 
-        Assert.Equal(3, activity.Snapshot().Length);
+        Assert.Equal(3, activity.Snapshot().Lines.Length);
         Assert.Equal(100, tracker.Snapshot().CallCount);
         now = now.AddSeconds(6);
         tracker.SetStatus(failed);
         tracker.RecordError(DiagnosticCode.DetourException, "same failure");
         tracker.SetStatus(recovered);
-        Assert.Equal(6, activity.Snapshot().Length);
+        Assert.Equal(6, activity.Snapshot().Lines.Length);
         Assert.Equal(now, tracker.Snapshot().LastErrorUtc);
     }
 
@@ -94,7 +94,7 @@ public sealed class HookDiagnosticsTrackerTests
         tracker.SetStatus(disabled);
         tracker.SetStatus(disabled);
 
-        Assert.Equal(3, activity.Snapshot().Length);
+        Assert.Equal(3, activity.Snapshot().Lines.Length);
     }
 
     [Fact]

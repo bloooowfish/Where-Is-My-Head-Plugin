@@ -110,6 +110,10 @@ internal sealed class LoginLifecycleController : IDisposable
         this.source.TerritoryChanged -= this.OnTerritoryChanged;
     }
 
+    // 자동 적용을 끈 경우 첫 로그인도 재로그인과 같게, 모두 켠 런타임 정책으로 시작한다.
+    public static RenderPolicy InitialPolicy(IRuntimeConfiguration config) =>
+        config.AutoApplyAfterLogin ? RenderPolicy.FromConfiguration(config) : RenderPolicy.AllEnabled;
+
     private bool IsAlive => !this.disposed && !this.token.IsCancellationRequested;
 
     private void OnLogin()
@@ -150,10 +154,7 @@ internal sealed class LoginLifecycleController : IDisposable
         this.renderHooks.InstallIfNeeded();
         if (this.config.AutoApplyAfterLogin)
         {
-            this.renderHooks.SetPolicy(new RenderPolicy(
-                this.config.Game2DUiEnabled,
-                this.config.WorldSpaceUiEnabled,
-                this.config.World3DEnabled));
+            this.renderHooks.SetPolicy(RenderPolicy.FromConfiguration(this.config));
             this.activity?.Invoke("[Lifecycle] Logged in; saved rendering settings applied.");
         }
         else

@@ -13,6 +13,8 @@ internal sealed unsafe class World3DHookController : IRenderHookController, IDis
     private Hook<Manager.Delegates.Render>? hook;
     private Manager.Delegates.Render? detour;
     private Manager.Delegates.Render? original;
+    private bool installing;
+    private bool faulted;
     private bool disposed;
 
     [ThreadStatic]
@@ -45,8 +47,10 @@ internal sealed unsafe class World3DHookController : IRenderHookController, IDis
     {
         lock (this.gate)
         {
-            if (this.disposed || this.hook is not null)
+            // 동시에 들어온 두 번째 호출이 같은 주소에 훅을 하나 더 만들지 않게 한다.
+            if (this.disposed || this.hook is not null || this.installing)
                 return;
+            this.installing = true;
         }
 
         try
@@ -86,27 +90,38 @@ internal sealed unsafe class World3DHookController : IRenderHookController, IDis
                 return;
             }
 
+            var disposeAfterUnlock = false;
             lock (this.gate)
             {
                 if (this.disposed)
                 {
-                    localHook.Dispose();
-                    return;
+                    // 설치 도중 해제되었다면 훅을 버린다. Dispose()와 같이 잠금 밖에서 해제한다.
+                    disposeAfterUnlock = true;
                 }
-
-                this.detour = localDetour;
-                this.hook = localHook;
-                this.original = localOriginal;
-                this.diagnostics.SetStatus(this.diagnostics.Status with
+                else
                 {
-                    InstallState = InstallState.Resolved,
-                    DiagnosticCode = DiagnosticCode.None,
-                });
+                    this.detour = localDetour;
+                    this.hook = localHook;
+                    this.original = localOriginal;
+                    this.diagnostics.SetStatus(this.diagnostics.Status with
+                    {
+                        InstallState = InstallState.Resolved,
+                        DiagnosticCode = DiagnosticCode.None,
+                    });
+                }
             }
+
+            if (disposeAfterUnlock)
+                localHook.Dispose();
         }
         catch (Exception ex)
         {
             this.Quarantine(DiagnosticCode.CreateHookFailed, ex);
+        }
+        finally
+        {
+            lock (this.gate)
+                this.installing = false;
         }
     }
 
@@ -126,6 +141,8 @@ internal sealed unsafe class World3DHookController : IRenderHookController, IDis
     {
         lock (this.gate)
         {
+            // Detour 예외로 격리된 훅은 지역 이동·로그아웃 때 한 번 다시 시도한다.
+            this.faulted = false;
             this.observation.Reset();
             this.diagnostics.SetStatus(this.diagnostics.Status with
             {
@@ -157,51 +174,58 @@ internal sealed unsafe class World3DHookController : IRenderHookController, IDis
     {
         var reentered = reentrancyGuard;
         reentrancyGuard = true;
+        var originalInvoked = false;
 
         try
         {
-            bool useClearOnly;
+            var threadId = NativeMethods.GetCurrentThreadId();
+            var useClearOnly = false;
             lock (this.gate)
             {
-                if (this.disposed)
+                // 해제 중이거나 격리된 훅은 관찰 상태를 덮어쓰지 않고 차단 없이 원본만 호출한다.
+                if (!this.disposed && !this.faulted)
                 {
-                    this.original?.Invoke(manager);
-                    return;
+                    this.diagnostics.RecordCall();
+                    this.observation.Record(threadId, (nuint)manager, reentered);
+                    var installState = this.observation.DecideInstallState();
+                    var code = this.observation.DiagnosticCode;
+                    var codeChanged = code != this.diagnostics.Status.DiagnosticCode;
+                    this.diagnostics.SetStatus(this.diagnostics.Status with
+                    {
+                        InstallState = installState,
+                        DiagnosticCode = code,
+                    });
+
+                    // 관찰 오류는 새로 생기거나 바뀔 때만 기록해 렌더 호출마다 문자열을 만들지 않는다.
+                    if (codeChanged && code != DiagnosticCode.None)
+                        this.diagnostics.RecordError(code, $"Runtime observation: {code}");
+
+                    useClearOnly = manager != null && this.diagnostics.Status.ShouldUseWorld3DClearOnly;
                 }
-
-                this.diagnostics.RecordCall();
-                this.observation.Record(NativeMethods.GetCurrentThreadId(), (nuint)manager, reentered);
-                var installState = this.observation.DecideInstallState();
-                this.diagnostics.SetStatus(this.diagnostics.Status with
-                {
-                    InstallState = installState,
-                    DiagnosticCode = this.observation.DiagnosticCode,
-                });
-
-                if (this.observation.DiagnosticCode != DiagnosticCode.None)
-                    this.diagnostics.RecordError(this.observation.DiagnosticCode,
-                        $"Runtime observation: {this.observation.DiagnosticCode}");
-
-                useClearOnly = manager != null && this.diagnostics.Status.ShouldUseWorld3DClearOnly;
             }
 
-            using var guard = new ManagerFlagGuard(manager, useClearOnly);
+            // 차단하지 않는 호출도 관찰 전용 guard를 거쳐, 바깥 호출이 켠 차단을 중첩 호출 동안 잠시 푼다.
+            using var guard = new ManagerFlagGuard(manager, useClearOnly, unchecked((int)threadId));
             // arm=true의 guard 생성이 끝났으면 실제 필드 쓰기가 완료된 상태다.
             if (useClearOnly)
             {
                 lock (this.gate)
                     this.diagnostics.RecordSuppression();
             }
+
+            originalInvoked = true;
             this.original?.Invoke(manager);
         }
         catch (Exception ex)
         {
             this.Quarantine(DiagnosticCode.DetourException, ex);
-            this.original?.Invoke(manager);
+            if (!originalInvoked)
+                this.original?.Invoke(manager);
         }
         finally
         {
-            reentrancyGuard = false;
+            // 중첩 호출이 끝나도 바깥 호출의 재진입 표시는 유지한다.
+            reentrancyGuard = reentered;
         }
     }
 
@@ -209,6 +233,8 @@ internal sealed unsafe class World3DHookController : IRenderHookController, IDis
     {
         lock (this.gate)
         {
+            if (code == DiagnosticCode.DetourException)
+                this.faulted = true;
             if (this.diagnostics.RecordError(code, $"{ex.GetType().Name}: {ex.Message}"))
                 PluginServices.Log.Error(ex, "World3D hook quarantined: {Code}", code);
             this.diagnostics.SetStatus(this.diagnostics.Status with

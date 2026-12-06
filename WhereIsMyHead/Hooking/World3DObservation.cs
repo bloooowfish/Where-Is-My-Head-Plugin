@@ -19,7 +19,9 @@ internal sealed class World3DObservation
 
     public void Record(uint threadId, nuint manager, bool reentered)
     {
-        this.observedCalls++;
+        // Armed 판정에는 기준치 도달 여부만 필요하므로 기준치에서 멈춘다.
+        if (this.observedCalls < ArmCallThreshold)
+            this.observedCalls++;
 
         if (threadId != 0)
         {

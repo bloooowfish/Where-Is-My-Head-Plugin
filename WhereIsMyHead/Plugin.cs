@@ -15,6 +15,7 @@ namespace WhereIsMyHead;
 public sealed class Plugin : IDalamudPlugin
 {
     private const string CommandName = "/wimh";
+    private const string ChatTag = "WIMH";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static IPluginLog Log { get; set; } = null!;
@@ -25,11 +26,13 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] private static IDtrBar DtrBar { get; set; } = null!;
     [PluginService] private static IClientState ClientState { get; set; } = null!;
     [PluginService] private static IKeyState KeyState { get; set; } = null!;
+    [PluginService] private static IChatGui Chat { get; set; } = null!;
 
     private readonly CancellationTokenSource lifetimeCts = new();
     private readonly Configuration configuration;
     private readonly PluginLogBuffer logBuffer;
     private readonly RenderHookController renderHooks;
+    private readonly RenderControl renderControl;
     private readonly GpuTelemetryService telemetry;
     private readonly DtrVramEntry dtr;
     private readonly MainWindow mainWindow;
@@ -55,10 +58,13 @@ public sealed class Plugin : IDalamudPlugin
         this.configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         this.logBuffer = new PluginLogBuffer();
         this.renderHooks = new RenderHookController(this.logBuffer);
-        this.renderHooks.SetPolicy(this.configuration.ToRenderPolicy());
+        this.renderHooks.SetPolicy(LoginLifecycleController.InitialPolicy(this.configuration));
+        this.renderControl = new RenderControl(this.configuration, this.renderHooks, this.logBuffer);
         this.telemetry = new GpuTelemetryService(this.lifetimeCts.Token, this.logBuffer);
-        this.dtr = new DtrVramEntry(this.telemetry, this.renderHooks.World3D, this.configuration);
-        this.mainWindow = new MainWindow(this.configuration, this.renderHooks, this.telemetry, this.dtr, this.logBuffer, KeyState);
+        this.dtr = new DtrVramEntry(this.telemetry, this.renderHooks.World3D, this.configuration, () => this.mainWindow?.Toggle());
+        var hotkeys = new HotkeyController(this.configuration, KeyState, this.renderControl, this.logBuffer);
+        this.mainWindow = new MainWindow(
+            this.configuration, this.renderHooks, this.renderControl, hotkeys, this.telemetry, this.dtr, this.logBuffer);
         this.loginLifecycle = new LoginLifecycleController(
             new DalamudLoginLifecycleSource(ClientState),
             this.renderHooks,
@@ -108,18 +114,81 @@ public sealed class Plugin : IDalamudPlugin
 
     private async Task InitializeAsync()
     {
-        await this.telemetry.InitializeAsync().ConfigureAwait(false);
-        if (!this.IsAlive)
-            return;
+        try
+        {
+            await this.telemetry.InitializeAsync().ConfigureAwait(false);
+            if (!this.IsAlive)
+                return;
 
-        this.loginLifecycle.Start();
-        this.logBuffer.Push("Runtime lifecycle started.");
+            // 로그인 이벤트·훅 설치와 같은 스레드에서 시작해 InstallIfNeeded가 동시에 실행되지 않게 한다.
+            await Framework.RunOnFrameworkThread(() =>
+            {
+                if (!this.IsAlive)
+                    return;
+
+                this.loginLifecycle.Start();
+                this.logBuffer.Push("Runtime lifecycle started.");
+            }).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Runtime lifecycle initialization failed.");
+            this.logBuffer.Push($"Runtime lifecycle initialization failed: {ex.GetType().Name}: {ex.Message}");
+        }
     }
 
     private void OnCommand(string command, string arguments)
     {
         _ = command;
-        _ = arguments;
-        this.mainWindow.Open();
+        var parsed = PluginCommand.Parse(arguments);
+        switch (parsed.Kind)
+        {
+            case CommandKind.ToggleWindow:
+                this.mainWindow.Toggle();
+                break;
+            case CommandKind.SetArea:
+            {
+                var enabled = parsed.Mode == SwitchMode.Toggle
+                    ? this.renderControl.Toggle(parsed.Area, "command")
+                    : this.SetArea(parsed.Area, parsed.Mode == SwitchMode.On);
+                Chat.Print($"{RenderPolicy.Label(parsed.Area)} {(enabled ? "ON" : "OFF")}.", ChatTag);
+                break;
+            }
+
+            case CommandKind.SetAll:
+            {
+                var enabled = parsed.Mode == SwitchMode.On;
+                this.renderControl.SetAll(enabled, "command");
+                Chat.Print($"All rendering {(enabled ? "ON" : "OFF")}.", ChatTag);
+                break;
+            }
+
+            case CommandKind.ApplySaved:
+                this.renderControl.ApplySaved("command");
+                Chat.Print("Saved rendering settings applied.", ChatTag);
+                break;
+            case CommandKind.Trim:
+            {
+                var requested = this.telemetry.RequestTrim(out var message);
+                this.logBuffer.Push(message);
+                if (requested)
+                    Chat.Print(message, ChatTag);
+                else
+                    Chat.PrintError(message, ChatTag);
+                break;
+            }
+
+            default:
+                if (parsed.Error is not null)
+                    Chat.PrintError(parsed.Error, ChatTag);
+                Chat.Print(PluginCommand.Usage, ChatTag);
+                break;
+        }
+    }
+
+    private bool SetArea(RenderArea area, bool enabled)
+    {
+        this.renderControl.Set(area, enabled, "command");
+        return enabled;
     }
 }
