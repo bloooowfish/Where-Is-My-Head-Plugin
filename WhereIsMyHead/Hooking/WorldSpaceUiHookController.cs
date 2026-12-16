@@ -34,7 +34,7 @@ internal sealed unsafe class WorldSpaceUiHookController : IRenderHookController,
     public WorldSpaceUiHookController(PluginLogBuffer? activity = null)
     {
         this.diagnostics = new HookDiagnosticsTracker("WorldSpaceUI",
-            new(InstallState.NotScanned, PolicyState.DisabledByPolicy, DiagnosticCode.None), activity);
+            new(InstallState.NotScanned, PolicyState.Enabled, DiagnosticCode.None), activity);
     }
 
     public HookStatus Status

@@ -6,13 +6,28 @@ namespace WhereIsMyHead.Tests;
 public sealed class RenderPolicyTests
 {
     [Fact]
-    public void DefaultPolicy_MatchesExistingMonitorDefaults()
+    public void DefaultPolicy_EnablesAllRenderAreas()
     {
         var policy = RenderPolicy.Default;
 
         Assert.True(policy.Game2DUiEnabled);
-        Assert.False(policy.WorldSpaceUiEnabled);
-        Assert.False(policy.World3DEnabled);
+        Assert.True(policy.WorldSpaceUiEnabled);
+        Assert.True(policy.World3DEnabled);
+        Assert.Equal(RenderPolicy.AllEnabled, policy);
+    }
+
+    [Fact]
+    public void Configuration_FreshInstallDefaultsToAllRenderingEnabled()
+    {
+        var config = new Configuration();
+
+        Assert.True(config.Game2DUiEnabled);
+        Assert.True(config.WorldSpaceUiEnabled);
+        Assert.True(config.World3DEnabled);
+        Assert.True(config.AutoApplyAfterLogin);
+        Assert.True(config.ShowDtrVram);
+        Assert.False(config.OpenOnLogin);
+        Assert.Equal(RenderPolicy.AllEnabled, config.ToRenderPolicy());
     }
 
     [Fact]

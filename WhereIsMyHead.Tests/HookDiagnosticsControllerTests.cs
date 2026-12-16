@@ -43,6 +43,7 @@ public sealed unsafe class HookDiagnosticsControllerTests
         var memory = (UI3DModule*)NativeMemory.AllocZeroed((nuint)sizeof(UI3DModule));
         try
         {
+            controller.SetPolicy(new(true, false, true));
             update(0);
             Assert.Equal(1, controller.Diagnostics.CallCount);
             Assert.Equal(0, controller.Diagnostics.SuppressionCount);
@@ -68,6 +69,7 @@ public sealed unsafe class HookDiagnosticsControllerTests
         var memory = (Manager*)NativeMemory.AllocZeroed((nuint)sizeof(Manager));
         try
         {
+            controller.SetPolicy(new(true, true, false));
             for (var i = 0; i < World3DObservation.ArmCallThreshold - 1; i++)
                 render(memory);
             Assert.Equal(0, controller.Diagnostics.SuppressionCount);
@@ -178,6 +180,7 @@ public sealed unsafe class HookDiagnosticsControllerTests
             Assert.Equal(1, originalCalls);
             Assert.Equal(InstallState.Quarantined, controller.Status.InstallState);
 
+            controller.SetPolicy(new(true, true, false));
             // 관찰 기준치를 넘겨도 격리가 유지되어 3D 차단이 다시 무장되지 않는다.
             for (var i = 0; i < World3DObservation.ArmCallThreshold; i++)
                 render(memory);

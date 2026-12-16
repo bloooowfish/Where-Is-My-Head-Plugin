@@ -13,8 +13,8 @@ internal sealed class Configuration : IPluginConfiguration, IRuntimeConfiguratio
     public bool OpenOnLogin { get; set; }
     public bool AutoApplyAfterLogin { get; set; } = true;
     public bool Game2DUiEnabled { get; set; } = true;
-    public bool WorldSpaceUiEnabled { get; set; }
-    public bool World3DEnabled { get; set; }
+    public bool WorldSpaceUiEnabled { get; set; } = true;
+    public bool World3DEnabled { get; set; } = true;
     public VirtualKey World3DHotkey { get; set; } = VirtualKey.NO_KEY;
     // 기존 설정 파일에는 없으므로 기본값 None(조합키 없음)으로 읽힌다.
     public HotkeyModifiers World3DHotkeyModifiers { get; set; }

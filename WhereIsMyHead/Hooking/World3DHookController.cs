@@ -23,7 +23,7 @@ internal sealed unsafe class World3DHookController : IRenderHookController, IDis
     public World3DHookController(PluginLogBuffer? activity = null)
     {
         this.diagnostics = new HookDiagnosticsTracker("World3D",
-            new(InstallState.NotScanned, PolicyState.DisabledByPolicy, DiagnosticCode.None), activity);
+            new(InstallState.NotScanned, PolicyState.Enabled, DiagnosticCode.None), activity);
     }
 
     public HookStatus Status

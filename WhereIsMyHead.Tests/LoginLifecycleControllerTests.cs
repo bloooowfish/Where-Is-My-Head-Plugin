@@ -19,7 +19,7 @@ public sealed class LoginLifecycleControllerTests
         controller.Start();
 
         Assert.Equal(1, world.InstallCalls);
-        Assert.Equal(RenderPolicy.Default, world.LastPolicy);
+        Assert.Equal(new RenderPolicy(true, true, false), world.LastPolicy);
     }
 
     [Fact]
@@ -181,8 +181,8 @@ public sealed class LoginLifecycleControllerTests
     {
         public bool AutoApplyAfterLogin { get; init; } = true;
         public bool Game2DUiEnabled { get; init; } = true;
-        public bool WorldSpaceUiEnabled { get; init; }
-        public bool World3DEnabled { get; init; }
+        public bool WorldSpaceUiEnabled { get; init; } = true;
+        public bool World3DEnabled { get; init; } = true;
         public bool OpenOnLogin { get; init; }
     }
 }

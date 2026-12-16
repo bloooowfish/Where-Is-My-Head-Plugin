@@ -12,10 +12,7 @@ internal readonly record struct RenderPolicy(
     bool WorldSpaceUiEnabled,
     bool World3DEnabled)
 {
-    public static RenderPolicy Default => new(
-        Game2DUiEnabled: true,
-        WorldSpaceUiEnabled: false,
-        World3DEnabled: false);
+    public static RenderPolicy Default => AllEnabled;
 
     public static RenderPolicy AllEnabled => new(
         Game2DUiEnabled: true,
