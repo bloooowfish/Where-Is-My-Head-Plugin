@@ -163,11 +163,13 @@ internal sealed class MainWindow
             return;
 
         var restore = this.hotkeys.Get(HotkeyAction.RestoreAll);
-        DrawWrapped(ImGuiColors.DalamudOrange, restore.IsSet
-            ? "Game 2D UI is OFF: chat, hotbars and the server info bar are hidden. " +
-              $"Turn it back on here or with the restore-all hotkey ({this.hotkeys.Describe(HotkeyAction.RestoreAll)})."
-            : "Game 2D UI is OFF: chat, hotbars and the server info bar are hidden. " +
-              "Turn it back on here, or set a restore-all hotkey in Settings to recover without this window.");
+        var restoreText = restore.IsSet ? this.hotkeys.Describe(HotkeyAction.RestoreAll) : null;
+        DrawWrapped(
+            ImGuiColors.DalamudOrange,
+            RecoveryBarLayout.BuildGame2DUiNotice(
+                this.configuration.ShowRecoveryBar,
+                this.configuration.RecoveryBarCorner,
+                restoreText));
     }
 
     private void DrawSettings()
@@ -199,6 +201,28 @@ internal sealed class MainWindow
             this.configuration.Save();
             this.logBuffer.Push($"Open on login {(openOnLogin ? "enabled" : "disabled")}");
         }
+
+        var showRecoveryBar = this.configuration.ShowRecoveryBar;
+        if (ImGui.Checkbox("Show floating recovery bar when Game 2D UI is OFF", ref showRecoveryBar))
+        {
+            this.configuration.ShowRecoveryBar = showRecoveryBar;
+            this.configuration.Save();
+            this.logBuffer.Push($"Recovery bar {(showRecoveryBar ? "enabled" : "disabled")}");
+        }
+
+        if (this.configuration.ShowRecoveryBar)
+        {
+            ImGui.SetNextItemWidth(160f);
+            var cornerIndex = (int)RecoveryBarLayout.Normalize(this.configuration.RecoveryBarCorner);
+            if (ImGui.Combo("Recovery bar corner", ref cornerIndex, RecoveryBarLayout.CornerLabels, RecoveryBarLayout.CornerLabels.Length))
+            {
+                this.configuration.RecoveryBarCorner = RecoveryBarLayout.Normalize((RecoveryBarCorner)cornerIndex);
+                this.configuration.Save();
+                this.logBuffer.Push($"Recovery bar corner set to {RecoveryBarLayout.Label(this.configuration.RecoveryBarCorner)}");
+            }
+        }
+
+        DrawHelp(UiText.RecoveryBarHelp);
 
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("Restore all rendering:");

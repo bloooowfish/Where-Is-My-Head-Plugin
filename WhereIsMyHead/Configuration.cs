@@ -21,6 +21,8 @@ internal sealed class Configuration : IPluginConfiguration, IRuntimeConfiguratio
     public VirtualKey RestoreAllHotkey { get; set; } = VirtualKey.NO_KEY;
     public HotkeyModifiers RestoreAllHotkeyModifiers { get; set; }
     public bool ShowDtrVram { get; set; } = true;
+    public bool ShowRecoveryBar { get; set; } = true;
+    public RecoveryBarCorner RecoveryBarCorner { get; set; } = RecoveryBarCorner.BottomRight;
 
     public RenderPolicy ToRenderPolicy() => RenderPolicy.FromConfiguration(this);
 

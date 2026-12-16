@@ -1,5 +1,6 @@
 using Xunit;
 using WhereIsMyHead.Runtime;
+using WhereIsMyHead.Ui;
 
 namespace WhereIsMyHead.Tests;
 
@@ -27,6 +28,8 @@ public sealed class RenderPolicyTests
         Assert.True(config.AutoApplyAfterLogin);
         Assert.True(config.ShowDtrVram);
         Assert.False(config.OpenOnLogin);
+        Assert.True(config.ShowRecoveryBar);
+        Assert.Equal(RecoveryBarCorner.BottomRight, config.RecoveryBarCorner);
         Assert.Equal(RenderPolicy.AllEnabled, config.ToRenderPolicy());
     }
 

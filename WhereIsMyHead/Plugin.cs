@@ -36,6 +36,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly GpuTelemetryService telemetry;
     private readonly DtrVramEntry dtr;
     private readonly MainWindow mainWindow;
+    private readonly RecoveryBar recoveryBar;
     private readonly LoginLifecycleController loginLifecycle;
     private bool disposed;
 
@@ -65,6 +66,11 @@ public sealed class Plugin : IDalamudPlugin
         var hotkeys = new HotkeyController(this.configuration, KeyState, this.renderControl, this.logBuffer);
         this.mainWindow = new MainWindow(
             this.configuration, this.renderHooks, this.renderControl, hotkeys, this.telemetry, this.dtr, this.logBuffer);
+        this.recoveryBar = new RecoveryBar(
+            this.configuration,
+            this.renderControl,
+            this.mainWindow.Toggle,
+            () => ClientState.IsLoggedIn);
         this.loginLifecycle = new LoginLifecycleController(
             new DalamudLoginLifecycleSource(ClientState),
             this.renderHooks,
@@ -80,7 +86,7 @@ public sealed class Plugin : IDalamudPlugin
 
         uiBuilder.OpenConfigUi += this.mainWindow.Open;
         uiBuilder.OpenMainUi += this.mainWindow.Open;
-        uiBuilder.Draw += this.mainWindow.Draw;
+        uiBuilder.Draw += this.DrawUi;
         uiBuilder.HideUi += this.mainWindow.ResetHotkeyInput;
 
         this.logBuffer.Push("Plugin loaded.");
@@ -98,7 +104,7 @@ public sealed class Plugin : IDalamudPlugin
         PluginServices.Commands.RemoveHandler(CommandName);
         PluginServices.UiBuilder.OpenConfigUi -= this.mainWindow.Open;
         PluginServices.UiBuilder.OpenMainUi -= this.mainWindow.Open;
-        PluginServices.UiBuilder.Draw -= this.mainWindow.Draw;
+        PluginServices.UiBuilder.Draw -= this.DrawUi;
         PluginServices.UiBuilder.HideUi -= this.mainWindow.ResetHotkeyInput;
 
         this.loginLifecycle.Dispose();
@@ -111,6 +117,12 @@ public sealed class Plugin : IDalamudPlugin
     }
 
     private bool IsAlive => !this.disposed && !this.lifetimeCts.IsCancellationRequested;
+
+    private void DrawUi()
+    {
+        this.mainWindow.Draw();
+        this.recoveryBar.Draw();
+    }
 
     private async Task InitializeAsync()
     {
