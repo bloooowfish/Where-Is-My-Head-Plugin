@@ -73,20 +73,50 @@ public sealed class LoginLifecycleControllerTests
 
         Assert.Equal(RenderPolicy.AllEnabled, world.LastPolicy);
         Assert.Equal(1, world.ResetCalls);
+        Assert.Equal(0, world.RecoverCalls);
     }
 
     [Fact]
-    public void TerritoryChanged_AcceptsDalamudUIntTerritoryTypeAndOnlyResetsObservation()
+    public void TerritoryChanged_AcceptsDalamudUIntTerritoryTypeAndRetainsHealthyHooks()
     {
         var source = new FakeLoginLifecycleSource();
         var world = new FakeWorld3DController();
-        using var controller = new LoginLifecycleController(source, world, new FakeRuntimeConfiguration(), CancellationToken.None);
+        string? logged = null;
+        using var controller = new LoginLifecycleController(
+            source,
+            world,
+            new FakeRuntimeConfiguration(),
+            CancellationToken.None,
+            activity: message => logged = message);
         controller.Start();
 
         source.RaiseTerritoryChanged(0x1_0000);
 
-        Assert.Equal(1, world.ResetCalls);
+        Assert.Equal(1, world.RecoverCalls);
+        Assert.Equal(0, world.ResetCalls);
         Assert.Equal(0, world.InstallCalls);
+        Assert.Contains("active hook state retained.", logged);
+    }
+
+    [Fact]
+    public void TerritoryChanged_WhenQuarantinedHookRecovers_LogsRetryMessage()
+    {
+        var source = new FakeLoginLifecycleSource();
+        var world = new FakeWorld3DController { RecoverResult = true };
+        string? logged = null;
+        using var controller = new LoginLifecycleController(
+            source,
+            world,
+            new FakeRuntimeConfiguration(),
+            CancellationToken.None,
+            activity: message => logged = message);
+        controller.Start();
+
+        source.RaiseTerritoryChanged(123);
+
+        Assert.Equal(1, world.RecoverCalls);
+        Assert.Equal(0, world.ResetCalls);
+        Assert.Contains("quarantined hook reset for retry.", logged);
     }
 
     [Fact]
@@ -105,6 +135,7 @@ public sealed class LoginLifecycleControllerTests
 
         Assert.Equal(0, world.InstallCalls);
         Assert.Equal(0, world.ResetCalls);
+        Assert.Equal(0, world.RecoverCalls);
         Assert.Null(world.LastPolicy);
     }
 
@@ -168,6 +199,8 @@ public sealed class LoginLifecycleControllerTests
     {
         public int InstallCalls { get; private set; }
         public int ResetCalls { get; private set; }
+        public int RecoverCalls { get; private set; }
+        public bool RecoverResult { get; init; }
         public RenderPolicy? LastPolicy { get; private set; }
 
         public void InstallIfNeeded() => this.InstallCalls++;
@@ -175,6 +208,12 @@ public sealed class LoginLifecycleControllerTests
         public void SetPolicy(RenderPolicy policy) => this.LastPolicy = policy;
 
         public void ResetObservation() => this.ResetCalls++;
+
+        public bool RecoverQuarantined()
+        {
+            this.RecoverCalls++;
+            return this.RecoverResult;
+        }
     }
 
     private sealed class FakeRuntimeConfiguration : IRuntimeConfiguration

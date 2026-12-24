@@ -138,12 +138,13 @@ internal sealed class LoginLifecycleController : IDisposable
 
     private void OnTerritoryChanged(uint territoryType)
     {
-        _ = territoryType;
         if (!this.IsAlive)
             return;
 
-        this.renderHooks.ResetObservation();
-        this.activity?.Invoke($"[Lifecycle] Territory changed ({territoryType}); hook observation restarted.");
+        var recovered = this.renderHooks.RecoverQuarantined();
+        this.activity?.Invoke(recovered
+            ? $"[Lifecycle] Territory changed ({territoryType}); quarantined hook reset for retry."
+            : $"[Lifecycle] Territory changed ({territoryType}); active hook state retained.");
     }
 
     private void ApplyLoggedInPolicy()

@@ -47,4 +47,11 @@ internal readonly record struct HookStatus(
     public bool ShouldSkipWorldSpaceUiUpdate =>
         this.InstallState == InstallState.Armed &&
         this.PolicyState == PolicyState.DisabledByPolicy;
+
+    public bool IsRuntimeQuarantined =>
+        this.InstallState == InstallState.Quarantined &&
+        this.DiagnosticCode is DiagnosticCode.ThreadInstability or
+            DiagnosticCode.ManagerInstability or
+            DiagnosticCode.ReentrancyDetected or
+            DiagnosticCode.DetourException;
 }

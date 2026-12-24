@@ -41,6 +41,14 @@ internal sealed class RenderHookController : IRenderHookController, IDisposable
         this.WorldSpaceUi.ResetObservation();
     }
 
+    public bool RecoverQuarantined()
+    {
+        var world3D = this.World3D.RecoverQuarantined();
+        var game2D = this.Game2DUi.RecoverQuarantined();
+        var worldSpace = this.WorldSpaceUi.RecoverQuarantined();
+        return world3D || game2D || worldSpace;
+    }
+
     public void Dispose()
     {
         this.WorldSpaceUi.Dispose();

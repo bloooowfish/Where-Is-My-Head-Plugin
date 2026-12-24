@@ -247,6 +247,145 @@ public sealed unsafe class HookDiagnosticsControllerTests
         Assert.Equal(first, controller.Diagnostics.LastErrorUtc);
     }
 
+    [Fact]
+    public void World3D_RecoverQuarantined_KeepsArmedStateAndImmediateSuppression()
+    {
+        using var controller = new World3DHookController();
+        var render = CreateDetour<Manager.Delegates.Render>(controller);
+        var memory = (Manager*)NativeMemory.AllocZeroed((nuint)sizeof(Manager));
+        var differentMemory = (Manager*)NativeMemory.AllocZeroed((nuint)sizeof(Manager));
+        try
+        {
+            controller.SetPolicy(new(true, true, false));
+            for (var i = 0; i < World3DObservation.ArmCallThreshold; i++)
+                render(memory);
+
+            Assert.Equal(InstallState.Armed, controller.Status.InstallState);
+            Assert.Equal(1, controller.Diagnostics.SuppressionCount);
+
+            Assert.False(controller.RecoverQuarantined());
+            Assert.Equal(InstallState.Armed, controller.Status.InstallState);
+            Assert.Equal(World3DObservation.ArmCallThreshold, controller.Diagnostics.ObservationCount);
+
+            // 정상(Armed) 상태에서는 다음 호출에서 즉시 차단된다.
+            render(memory);
+            Assert.Equal(2, controller.Diagnostics.SuppressionCount);
+
+            // 다른 Manager* 인스턴스가 들어오면 즉시 격리되고 플래그를 건드리지 않는다.
+            var sawDisabledOnDifferentManager = false;
+            SetOriginal(controller, new Manager.Delegates.Render(m =>
+            {
+                if (m == differentMemory)
+                    sawDisabledOnDifferentManager = m->Is3DRenderingDisabled;
+            }));
+            render(differentMemory);
+            Assert.Equal(InstallState.Quarantined, controller.Status.InstallState);
+            Assert.Equal(DiagnosticCode.ManagerInstability, controller.Status.DiagnosticCode);
+            Assert.False(sawDisabledOnDifferentManager);
+            Assert.False(differentMemory->Is3DRenderingDisabled);
+            Assert.Equal(2, controller.Diagnostics.SuppressionCount);
+        }
+        finally
+        {
+            NativeMemory.Free(differentMemory);
+            NativeMemory.Free(memory);
+        }
+    }
+
+    [Fact]
+    public void World3D_RecoverQuarantined_ResetsRuntimeInstabilityAndRearmsAfterObservation()
+    {
+        using var controller = new World3DHookController();
+        var render = CreateDetour<Manager.Delegates.Render>(controller);
+        var memory = (Manager*)NativeMemory.AllocZeroed((nuint)sizeof(Manager));
+        try
+        {
+            controller.SetPolicy(new(true, true, false));
+            render(null);
+            Assert.Equal(InstallState.Quarantined, controller.Status.InstallState);
+            Assert.Equal(DiagnosticCode.ManagerInstability, controller.Status.DiagnosticCode);
+
+            Assert.True(controller.RecoverQuarantined());
+            Assert.Equal(DiagnosticCode.None, controller.Status.DiagnosticCode);
+            Assert.Equal(DiagnosticCode.ManagerInstability, controller.Diagnostics.LastErrorCode);
+            Assert.Equal(0u, controller.Diagnostics.ObservationCount);
+
+            for (var i = 0; i < World3DObservation.ArmCallThreshold; i++)
+                render(memory);
+
+            Assert.Equal(InstallState.Armed, controller.Status.InstallState);
+            Assert.Equal(1, controller.Diagnostics.SuppressionCount);
+        }
+        finally
+        {
+            NativeMemory.Free(memory);
+        }
+    }
+
+    [Fact]
+    public void RenderHookController_RecoverQuarantined_RecoversAllFaultedControllersWithoutShortCircuit()
+    {
+        TestPluginLog.Install();
+        using var renderHooks = new RenderHookController();
+
+        var render = CreateDetour<Manager.Delegates.Render>(renderHooks.World3D);
+        var draw = CreateDetour<UIModule.Delegates.Draw2D>(renderHooks.Game2DUi);
+        var update = CreateDetour<WorldSpaceUiUpdateDelegate>(renderHooks.WorldSpaceUi);
+        SetOriginal(renderHooks.World3D, new Manager.Delegates.Render(_ => throw new InvalidOperationException("World3D failure.")));
+        SetOriginal(renderHooks.Game2DUi, new UIModule.Delegates.Draw2D(_ => throw new InvalidOperationException("Game2D failure.")));
+        SetOriginal(renderHooks.WorldSpaceUi, new WorldSpaceUiUpdateDelegate(_ => throw new InvalidOperationException("WorldSpace failure.")));
+
+        var memory = (Manager*)NativeMemory.AllocZeroed((nuint)sizeof(Manager));
+        try
+        {
+            render(memory);
+            draw(null);
+            update(0);
+
+            Assert.Equal(InstallState.Quarantined, renderHooks.World3D.Status.InstallState);
+            Assert.Equal(InstallState.Quarantined, renderHooks.Game2DUi.Status.InstallState);
+            Assert.Equal(InstallState.Quarantined, renderHooks.WorldSpaceUi.Status.InstallState);
+
+            Assert.True(renderHooks.RecoverQuarantined());
+            Assert.NotEqual(InstallState.Quarantined, renderHooks.World3D.Status.InstallState);
+            Assert.NotEqual(InstallState.Quarantined, renderHooks.Game2DUi.Status.InstallState);
+            Assert.NotEqual(InstallState.Quarantined, renderHooks.WorldSpaceUi.Status.InstallState);
+            Assert.Equal(DiagnosticCode.None, renderHooks.World3D.Status.DiagnosticCode);
+            Assert.Equal(DiagnosticCode.None, renderHooks.Game2DUi.Status.DiagnosticCode);
+            Assert.Equal(DiagnosticCode.None, renderHooks.WorldSpaceUi.Status.DiagnosticCode);
+        }
+        finally
+        {
+            NativeMemory.Free(memory);
+        }
+    }
+
+    [Fact]
+    public void HookStatus_IsRuntimeQuarantined_DistinguishesRuntimeFromInstallFailures()
+    {
+        var cases = new[]
+        {
+            (InstallState.Quarantined, DiagnosticCode.ThreadInstability, true),
+            (InstallState.Quarantined, DiagnosticCode.ManagerInstability, true),
+            (InstallState.Quarantined, DiagnosticCode.ReentrancyDetected, true),
+            (InstallState.Quarantined, DiagnosticCode.DetourException, true),
+            (InstallState.Quarantined, DiagnosticCode.PatternNotFound, false),
+            (InstallState.Quarantined, DiagnosticCode.PatternAmbiguous, false),
+            (InstallState.Quarantined, DiagnosticCode.RuntimeValidationFailed, false),
+            (InstallState.Quarantined, DiagnosticCode.CreateHookFailed, false),
+            (InstallState.Quarantined, DiagnosticCode.EnableHookFailed, false),
+            (InstallState.Quarantined, DiagnosticCode.None, false),
+            (InstallState.Armed, DiagnosticCode.None, false),
+            (InstallState.Resolved, DiagnosticCode.DetourException, false),
+        };
+
+        foreach (var (installState, diagnosticCode, expected) in cases)
+        {
+            var status = new HookStatus(installState, PolicyState.Enabled, diagnosticCode);
+            Assert.Equal(expected, status.IsRuntimeQuarantined);
+        }
+    }
+
     private static T CreateDetour<T>(object controller)
         where T : Delegate =>
         controller.GetType().GetMethod("Detour", BindingFlags.Instance | BindingFlags.NonPublic)!

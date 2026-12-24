@@ -141,15 +141,35 @@ internal sealed unsafe class World3DHookController : IRenderHookController, IDis
     {
         lock (this.gate)
         {
-            // Detour 예외로 격리된 훅은 지역 이동·로그아웃 때 한 번 다시 시도한다.
-            this.faulted = false;
-            this.observation.Reset();
-            this.diagnostics.SetStatus(this.diagnostics.Status with
-            {
-                InstallState = this.hook is null ? InstallState.NotScanned : InstallState.Resolved,
-                DiagnosticCode = DiagnosticCode.None,
-            });
+            if (this.disposed)
+                return;
+
+            this.ResetObservationCore();
         }
+    }
+
+    public bool RecoverQuarantined()
+    {
+        lock (this.gate)
+        {
+            // 정상(Armed/관찰 중)이거나 설치 실패 상태는 건드리지 않고, 런타임 격리만 지역 이동 때 재시도한다.
+            if (this.disposed || (!this.faulted && !this.diagnostics.Status.IsRuntimeQuarantined))
+                return false;
+
+            this.ResetObservationCore();
+            return true;
+        }
+    }
+
+    private void ResetObservationCore()
+    {
+        this.faulted = false;
+        this.observation.Reset();
+        this.diagnostics.SetStatus(this.diagnostics.Status with
+        {
+            InstallState = this.hook is null ? InstallState.NotScanned : InstallState.Resolved,
+            DiagnosticCode = DiagnosticCode.None,
+        });
     }
 
     public void Dispose()

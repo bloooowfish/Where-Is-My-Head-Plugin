@@ -7,4 +7,6 @@ internal interface IRenderHookController
     void SetPolicy(RenderPolicy policy);
 
     void ResetObservation();
+
+    bool RecoverQuarantined();
 }
