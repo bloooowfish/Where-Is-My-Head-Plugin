@@ -4,7 +4,7 @@ using System.Linq;
 
 namespace WhereIsMyHead.Runtime;
 
-// Owner-keyed temporary restore leases clamped to 1..300s (prepared for Phase 3 IPC).
+// Owner-keyed temporary restore leases clamped to 1..300s (used by Phase 3 IPC).
 internal sealed class ExternalRestoreLeases
 {
     public const int MinLeaseSeconds = 1;
@@ -48,15 +48,6 @@ internal sealed class ExternalRestoreLeases
             return this.leases.Remove(owner.Trim());
     }
 
-    public int PruneExpired(DateTime utcNow)
-    {
-        lock (this.gate)
-        {
-            this.PruneExpiredUnlocked(utcNow);
-            return this.leases.Count;
-        }
-    }
-
     public bool PruneExpiredAny(DateTime utcNow)
     {
         lock (this.gate)
@@ -86,12 +77,6 @@ internal sealed class ExternalRestoreLeases
                 .Select(pair => (pair.Key, pair.Value))
                 .ToArray();
         }
-    }
-
-    public void ClearAll()
-    {
-        lock (this.gate)
-            this.leases.Clear();
     }
 
     private void PruneExpiredUnlocked(DateTime utcNow)

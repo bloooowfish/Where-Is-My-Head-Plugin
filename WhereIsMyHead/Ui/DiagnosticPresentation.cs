@@ -42,8 +42,6 @@ internal static partial class DiagnosticPresentation
 
     public static string OnOff(bool enabled) => enabled ? "ON" : "OFF";
 
-    public static string OnOffLocalized(bool enabled) => enabled ? Loc.T("common.on") : Loc.T("common.off");
-
     public static string AreaLabel(RenderArea area) => area switch
     {
         RenderArea.Game2DUi => Loc.T("layer.game2d"),

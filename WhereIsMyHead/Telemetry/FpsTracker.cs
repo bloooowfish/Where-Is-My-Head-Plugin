@@ -8,7 +8,7 @@ internal readonly record struct FpsSnapshot(
     DateTime? SampledAtUtc = null);
 
 /// <summary>
-/// Thread-safe 1-second rolling FPS average derived from Framework.Update delta times.
+/// Thread-safe 1-second rolling FPS average derived from monotonic high-resolution timestamps.
 /// Pure and Dalamud-free.
 /// </summary>
 internal sealed class FpsTracker
@@ -18,8 +18,6 @@ internal sealed class FpsTracker
 
     private readonly object gate = new();
     private readonly double windowSeconds;
-    private int frameCount;
-    private double elapsedSeconds;
     private bool hasTimestampBaseline;
     private long windowStartTimestamp;
     private long lastTimestamp;
@@ -39,42 +37,6 @@ internal sealed class FpsTracker
         {
             lock (this.gate)
                 return this.snapshot;
-        }
-    }
-
-    /// <summary>
-    /// Accumulates one frame delta. Returns <c>true</c> when a rolling window completes and <see cref="Snapshot"/> updates.
-    /// </summary>
-    public bool RecordFrame(TimeSpan updateDelta, DateTime utcNow)
-    {
-        if (updateDelta <= TimeSpan.Zero)
-            return false;
-
-        var deltaSeconds = updateDelta.TotalSeconds;
-        if (!double.IsFinite(deltaSeconds) || deltaSeconds <= 0.0)
-            return false;
-
-        lock (this.gate)
-        {
-            if (updateDelta > MaxValidFrameDelta)
-            {
-                // Ignore debugger pauses or system suspend spikes without poisoning the rolling average.
-                this.frameCount = 0;
-                this.elapsedSeconds = 0.0;
-                return false;
-            }
-
-            this.frameCount++;
-            this.elapsedSeconds += deltaSeconds;
-
-            if (this.elapsedSeconds < this.windowSeconds)
-                return false;
-
-            var fps = this.frameCount / this.elapsedSeconds;
-            this.frameCount = 0;
-            this.elapsedSeconds = 0.0;
-            this.snapshot = new FpsSnapshot(Available: true, Fps: fps, SampledAtUtc: utcNow);
-            return true;
         }
     }
 
@@ -136,8 +98,6 @@ internal sealed class FpsTracker
     {
         lock (this.gate)
         {
-            this.frameCount = 0;
-            this.elapsedSeconds = 0.0;
             this.hasTimestampBaseline = false;
             this.windowStartTimestamp = 0;
             this.lastTimestamp = 0;

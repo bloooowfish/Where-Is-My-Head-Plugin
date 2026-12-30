@@ -209,15 +209,6 @@ internal sealed class ManualOverride
         this.EndTemporaryRestore();
         return true;
     }
-
-    public ManualOverride Clone() => new()
-    {
-        Game2DUiOverride = this.Game2DUiOverride,
-        WorldSpaceUiOverride = this.WorldSpaceUiOverride,
-        World3DOverride = this.World3DOverride,
-        IsTemporarilyRestored = this.IsTemporarilyRestored,
-        RestoreExpiresUtc = this.RestoreExpiresUtc,
-    };
 }
 
 internal readonly record struct ContextSnapshot(

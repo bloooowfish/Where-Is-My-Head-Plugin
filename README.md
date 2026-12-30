@@ -6,9 +6,13 @@
 
 ## 주요 기능
 
-- **2창 UI (`WindowSystem`)**:
-  - **메인 컨트롤 창**: 현재 상태 배지(`Full`/`Starting`/`Saving`/`Paused`/`Attention`), 3D 워밍업 진행률(120회 호출), 처음 설정 온보딩 카드, 프리셋 바(`Full`, `3D off`, `UI only`, `Blackout`, `Save default`), 실제 적용 기준 3개 레이어 토글 및 출처 태그, 자동 절약 마스터 스위치, 실시간 성능 요약(`GPU %`, `FPS`, `VRAM`, 선택형 전력), 임시 `[ Restore all ]` / `[ Resume saving ]` 및 `[ Pause ▾ ]`.
-  - **설정 및 진단 창**: `Settings`(`General`, `Automation`, `Shortcuts`, `Recovery`, `View`) 및 `Diagnostics`(`Hooks`, `Policy trace`, `Activity log`, `Developer`), Markdown 진단 리포트 원클릭 복사(`Copy report`).
+- **2창 카드·사이드바 UI (`WindowSystem`)**:
+  - **메인 컨트롤 창**:
+    - 상태 및 빠른 전환 카드: 상태 점·현지화 헤드라인, 절약/일시정지 경과 시간, 세션이 저장값과 다를 때 표시되는 기본값 저장 아이콘 버튼, 3D 워밍업 진행률(120회 호출), 4단 세그먼트 모드(`전체` / `3D 끔` / `UI만` / `블랙아웃`).
+    - 렌더 레이어 카드: `3D 월드`, `월드 공간 UI`, `게임 2D UI` 각각의 설명, 활성 자동/안전/훅 오류 배지, 캡슐 토글 스위치.
+    - 자동화 및 자원 카드: 자동 절약 마스터 스위치, 실시간 상태 요약, `GPU % · FPS`, VRAM 사용량 바 및 DXGI Trim 버튼, 선택형 전력 표시.
+    - 상황에 맞는 하단 버튼: `모든 렌더링 다시 켜기`, `자동 절약 다시 켜기` / `저장된 절약 다시 적용` / `일시정지 해제`, `3D만 끄기` + `자동 절약 잠시 멈춤`.
+  - **설정 및 진단 창**: 스크롤 가능한 좌측 사이드바(`설정`: `일반`, `자동화`, `단축키`, `복구`, `보기` / `진단`: `훅 상태`, `정책 기록`, `활동 로그`, `개발자`), 하단 고정 `리포트 복사`(Markdown), 커스텀 다크 테마 ON/OFF 옵션(`UseCustomDarkTheme`, 기본 ON).
 - **4계층 정책 우선순위** (`Safety > Manual > AutoRestore > AutoSave > Saved`):
   - **Safety**: 로그아웃, 훅 격리, 임무 입장 준비(DutyPop 60초), 외부 IPC 복구 임대 시 강제 ON(수동 OFF보다 우선).
   - **Manual**: 세션 전용 수동 오버라이드 및 임시 복구(`Restore all` / 일시정지). 저장된 기본값을 덮어쓰지 않습니다.
@@ -18,11 +22,11 @@
 - **복구 안전장치**:
   - Game 2D UI를 처음 끌 때 **15초 자동 복귀 확인 모달**을 띄웁니다.
   - Game 2D UI가 꺼진 동안 모서리 **플로팅 복구 바**가 표시되며, 복구 단축키가 없으면 강제로 표시됩니다. 임무 준비 알림과 파티/대기열 상태도 확인할 수 있습니다.
-  - 선택형 **블랙아웃 대기 화면**(기본 OFF, 클릭 통과, ±12px OLED 번인 방지 이동)을 제공하며 복구 바/창 아래에 그려집니다.
+  - 선택형 **블랙아웃 대기 화면**(기본 OFF, 클릭 통과, 1분 간격 ±12px OLED 번인 방지 이동)을 제공하며 복구 바/창 아래에 그려집니다.
   - 억제 또는 확인 모달 활성 시 `DisableCutsceneUiHide` / `DisableUserUiHide`를 자동으로 켜 Dalamud UI와 복구 경로를 유지합니다.
 - **실시간 성능 및 자원 표시**:
   - **GPU 3D %**: 백그라운드 스레드에서 현재 프로세스 PID의 `3D` 엔진 PDH 카운터만 수집(실패 시 `--` 표시).
-  - **FPS / VRAM**: 1초 평균 FPS 및 DXGI 프로세스 VRAM 사용량/예산.
+  - **FPS / VRAM**: `Stopwatch` 타임스탬프 기반의 소수점 둘째 자리 1초 평균 FPS 및 DXGI 프로세스 VRAM 사용량/예산.
   - **선택형 전력 / 메모리 (기본 OFF)**: 시스템 전체 배터리 방전 전력(`GetSystemPowerStatus` + `CallNtPowerInformation`), NVIDIA 전용 동적 `nvml.dll` 보드 전력/온도(다른 앱 포함), 최소화+3D OFF 60초 연속 유지 시 1회성 자동 DXGI Trim.
 - **인게임 FPS 안내 및 선택형 Eco FPS 제한기**:
   - `IGameConfig`를 읽기 전용으로 확인해 비활성/AFK FPS 제한 설정을 안내하고, `ChillFrames` 로드 시 자동으로 양보합니다.
@@ -65,7 +69,7 @@ Game 2D UI가 꺼져 있을 때 숨겨진 채팅 입력창에 포커스가 남�
 
 ## DTR (서버 정보 바)
 
-- `Hidden` / `Compact` / `VramOnly` / `StatusOnly` / `Detailed` 모드를 지원합니다.
+- `VramOnly`(기본값: `VRAM: X / Y MB`), `Hidden`, `Compact`, `StatusOnly`, `Detailed` 모드를 지원합니다.
 - 좌클릭: 메인 창 토글, 우클릭: 절약 토글.
 - 이벤트 기반으로 갱신되며 Game 2D UI가 꺼져 있을 때는 보이지 않습니다(복구 수단이 아닌 편의 기능).
 

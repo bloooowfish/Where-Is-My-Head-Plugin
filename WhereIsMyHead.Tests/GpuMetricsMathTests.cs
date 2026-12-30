@@ -8,29 +8,6 @@ namespace WhereIsMyHead.Tests;
 public sealed class GpuMetricsMathTests
 {
     [Fact]
-    public void ComputeMedian_Double_HandlesEmptyOddEvenAndNonFinite()
-    {
-        Assert.Null(GpuMetricsMath.ComputeMedian((double[]?)null));
-        Assert.Null(GpuMetricsMath.ComputeMedian(Array.Empty<double>()));
-        Assert.Null(GpuMetricsMath.ComputeMedian([double.NaN, double.PositiveInfinity]));
-
-        Assert.Equal(20.0, GpuMetricsMath.ComputeMedian([30.0, 10.0, 20.0]));
-        Assert.Equal(25.0, GpuMetricsMath.ComputeMedian([40.0, 10.0, 30.0, 20.0]));
-        Assert.Equal(15.0, GpuMetricsMath.ComputeMedian([double.NaN, 10.0, 20.0, double.NegativeInfinity]));
-    }
-
-    [Fact]
-    public void ComputeMedian_UInt_HandlesEmptyOddEvenAndOverflowSafeAverage()
-    {
-        Assert.Null(GpuMetricsMath.ComputeMedian((uint[]?)null));
-        Assert.Null(GpuMetricsMath.ComputeMedian(Array.Empty<uint>()));
-
-        Assert.Equal(2000u, GpuMetricsMath.ComputeMedian([3000u, 1000u, 2000u]));
-        Assert.Equal(2500u, GpuMetricsMath.ComputeMedian([4000u, 1000u, 3000u, 2000u]));
-        Assert.Equal(uint.MaxValue - 1u, GpuMetricsMath.ComputeMedian([uint.MaxValue - 2u, uint.MaxValue]));
-    }
-
-    [Fact]
     public void ComputeMaxUtilization_TakesMaxClampedToZeroToHundred()
     {
         Assert.Null(GpuMetricsMath.ComputeMaxUtilization((double[]?)null));
@@ -40,16 +17,6 @@ public sealed class GpuMetricsMathTests
         Assert.Equal(72.5, GpuMetricsMath.ComputeMaxUtilization([12.0, 72.5, 45.0, double.NaN]));
         Assert.Equal(100.0, GpuMetricsMath.ComputeMaxUtilization([10.0, 134.2]));
         Assert.Equal(0.0, GpuMetricsMath.ComputeMaxUtilization([-5.0, -1.0]));
-    }
-
-    [Fact]
-    public void ComputeVramDeltaMb_ComputesOffMinusOn()
-    {
-        Assert.Null(GpuMetricsMath.ComputeVramDeltaMb(null, 2000u));
-        Assert.Null(GpuMetricsMath.ComputeVramDeltaMb(3000u, null));
-        Assert.Equal(-850, GpuMetricsMath.ComputeVramDeltaMb(3120u, 2270u));
-        Assert.Equal(150, GpuMetricsMath.ComputeVramDeltaMb(2000u, 2150u));
-        Assert.Equal(0, GpuMetricsMath.ComputeVramDeltaMb(2000u, 2000u));
     }
 
     [Theory]

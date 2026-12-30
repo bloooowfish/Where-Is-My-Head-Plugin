@@ -73,8 +73,6 @@ internal sealed class TelemetryCoordinator : IDisposable
         }
     }
 
-    public FpsTracker FpsTracker => this.fpsTracker;
-
     public void OnFrameworkUpdate(DateTime? utcNow = null)
     {
         if (this.disposed)
@@ -112,9 +110,6 @@ internal sealed class TelemetryCoordinator : IDisposable
         if (changed)
             this.RebuildAndPublish(DateTime.UtcNow);
     }
-
-    public void RefreshNow(DateTime? utcNow = null) =>
-        this.RebuildAndPublish(utcNow ?? DateTime.UtcNow);
 
     public void Dispose()
     {

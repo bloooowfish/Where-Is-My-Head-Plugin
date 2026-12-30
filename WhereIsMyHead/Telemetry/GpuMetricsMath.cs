@@ -10,47 +10,6 @@ internal static class GpuMetricsMath
     private const string EngineSuffix = @")\Utilization Percentage";
     private const string EngType3D = "_engtype_3D";
 
-    public static double? ComputeMedian(IReadOnlyList<double>? values)
-    {
-        if (values is null || values.Count == 0)
-            return null;
-
-        var finite = new List<double>(values.Count);
-        for (var i = 0; i < values.Count; i++)
-        {
-            var v = values[i];
-            if (double.IsFinite(v))
-                finite.Add(v);
-        }
-
-        if (finite.Count == 0)
-            return null;
-
-        finite.Sort();
-        var mid = finite.Count / 2;
-        return finite.Count % 2 == 1
-            ? finite[mid]
-            : (finite[mid - 1] + finite[mid]) * 0.5;
-    }
-
-    public static uint? ComputeMedian(IReadOnlyList<uint>? values)
-    {
-        if (values is null || values.Count == 0)
-            return null;
-
-        var copy = new uint[values.Count];
-        for (var i = 0; i < values.Count; i++)
-            copy[i] = values[i];
-
-        Array.Sort(copy);
-        var mid = copy.Length / 2;
-        if (copy.Length % 2 == 1)
-            return copy[mid];
-
-        var sum = (ulong)copy[mid - 1] + copy[mid];
-        return (uint)((sum + 1UL) / 2UL);
-    }
-
     public static double? ComputeMaxUtilization(IReadOnlyList<double>? samples)
     {
         if (samples is null || samples.Count == 0)
@@ -72,18 +31,6 @@ internal static class GpuMetricsMath
         }
 
         return found ? Math.Clamp(max, 0.0, 100.0) : null;
-    }
-
-    /// <summary>
-    /// Computes VRAM delta as <c>offVramMb - onVramMb</c> (negative means VRAM usage decreased when OFF).
-    /// </summary>
-    public static int? ComputeVramDeltaMb(uint? onVramMb, uint? offVramMb)
-    {
-        if (onVramMb is null || offVramMb is null)
-            return null;
-
-        var delta = (long)offVramMb.Value - onVramMb.Value;
-        return (int)Math.Clamp(delta, int.MinValue, int.MaxValue);
     }
 
     public static string FormatGpuPercent(double? percent)

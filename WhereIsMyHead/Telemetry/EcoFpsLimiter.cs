@@ -56,10 +56,6 @@ internal sealed class EcoFpsLimiter
 {
     private readonly Stopwatch frameWatch = Stopwatch.StartNew();
 
-    public bool LastTickLimited { get; private set; }
-
-    public int LastSleepMs { get; private set; }
-
     public bool ApplyIfNeeded(
         bool limiterEnabled,
         bool isAnySuppressed,
@@ -82,8 +78,6 @@ internal sealed class EcoFpsLimiter
         if (!shouldLimit)
         {
             this.frameWatch.Restart();
-            this.LastTickLimited = false;
-            this.LastSleepMs = 0;
             return false;
         }
 
@@ -92,15 +86,6 @@ internal sealed class EcoFpsLimiter
             Thread.Sleep(sleepMs);
 
         this.frameWatch.Restart();
-        this.LastTickLimited = true;
-        this.LastSleepMs = sleepMs;
         return sleepMs > 0;
-    }
-
-    public void Reset()
-    {
-        this.frameWatch.Restart();
-        this.LastTickLimited = false;
-        this.LastSleepMs = 0;
     }
 }

@@ -212,15 +212,6 @@ internal sealed class RenderPolicyCoordinator : IDisposable
         return next;
     }
 
-    public void ClearManualOverride(RenderArea area, string source)
-    {
-        var now = this.utcNow();
-        lock (this.gate)
-            this.ManualOverride.Clear(area);
-
-        this.Reevaluate(now, forceApply: false, $"{RenderPolicy.Label(area)} manual override cleared ({source}).");
-    }
-
     public void SetPreset(RenderPreset preset, string source)
     {
         var policy = RenderPolicy.FromPreset(preset);
@@ -269,16 +260,6 @@ internal sealed class RenderPolicyCoordinator : IDisposable
 
         this.saveConfiguration();
         this.Reevaluate(now, forceApply: false, $"Saved current policy as default: {RenderPolicy.PresetLabel(effective.MatchPreset())} ({source}).");
-    }
-
-    public void SetSavedArea(RenderArea area, bool enabled, string source)
-    {
-        var now = this.utcNow();
-        lock (this.gate)
-            this.configuration.SetEnabled(area, enabled);
-
-        this.saveConfiguration();
-        this.Reevaluate(now, forceApply: false, $"Saved {RenderPolicy.Label(area)} {(enabled ? "ON" : "OFF")} ({source}).");
     }
 
     public void RestoreAllTemporary(TimeSpan? duration = null, string source = "manual")

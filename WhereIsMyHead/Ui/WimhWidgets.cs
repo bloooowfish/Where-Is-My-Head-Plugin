@@ -2,7 +2,6 @@ using System;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
-using Dalamud.Interface.Colors;
 using WhereIsMyHead.Runtime;
 
 namespace WhereIsMyHead.Ui;
@@ -299,8 +298,6 @@ internal static class WimhWidgets
         draw.AddText(new Vector2(pos.X + padX, pos.Y + padY), WimhTheme.U32(color), text);
     }
 
-    public static void StatusBadge(string text, Vector4 color) => PillBadge(text, color);
-
     public static void StatusDot(Vector4 color, float radiusPx = 4f)
     {
         var r = Px(radiusPx);
@@ -444,32 +441,6 @@ internal static class WimhWidgets
             ImGui.SetTooltip(tooltip);
 
         return clicked;
-    }
-
-    public static bool PresetButton(string label, bool selected, float width)
-    {
-        if (selected)
-        {
-            ImGui.PushStyleColor(ImGuiCol.Button, WimhTheme.AccentSoft);
-            ImGui.PushStyleColor(ImGuiCol.Border, WimhTheme.Accent);
-            ImGui.PushStyleVar(ImGuiStyleVar.FrameBorderSize, Px(1f));
-        }
-
-        try
-        {
-            var clicked = ImGui.Button(label, new Vector2(width, 0f));
-            if (ImGui.IsItemHovered())
-                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
-            return clicked;
-        }
-        finally
-        {
-            if (selected)
-            {
-                ImGui.PopStyleVar();
-                ImGui.PopStyleColor(2);
-            }
-        }
     }
 
     public static bool FilterChip(string label, bool selected)

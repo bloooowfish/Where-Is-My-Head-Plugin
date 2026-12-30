@@ -80,7 +80,6 @@ public sealed class Plugin : IDalamudPlugin
         PluginServices.Initialize(
             PluginInterface,
             Log,
-            Commands,
             Interop,
             SigScanner,
             Framework,
@@ -88,10 +87,6 @@ public sealed class Plugin : IDalamudPlugin
             ClientState,
             GameGui,
             Condition,
-            PlayerState,
-            DutyState,
-            NotificationManager,
-            GameConfig,
             PartyList);
 
         Loc.Apply(PluginInterface.UiLanguage);
@@ -265,6 +260,9 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OnLanguageChanged(string language)
     {
+        if (this.disposed)
+            return;
+
         Loc.Apply(language);
         this.dtr.RefreshLanguage();
     }
