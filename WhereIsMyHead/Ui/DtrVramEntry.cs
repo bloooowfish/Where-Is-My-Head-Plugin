@@ -194,9 +194,10 @@ internal sealed class DtrVramEntry : IDisposable
 
         this.entry.Text = new SeStringBuilder().Append(text).Build();
 
+        var autoState = this.coordinator.GetAutomationUiState();
         var tooltip = new SeStringBuilder();
         tooltip.Append(Loc.Tf("dtr.title_fmt", statusLabel) + "\n");
-        tooltip.Append(Loc.Tf("dtr.policy_line", decision.Summary) + "\n");
+        tooltip.Append(Loc.Tf("dtr.policy_line", DiagnosticPresentation.LocalizedStatusHeadline(in decision, in autoState)) + "\n");
         tooltip.Append(Loc.Tf("dtr.gpu_line", snapshot.GpuAvailable ? GpuMetricsMath.FormatGpuPercent(snapshot.GpuPercent) : "--") + "\n");
         tooltip.Append(Loc.Tf("dtr.fps_line", snapshot.FpsAvailable ? GpuMetricsMath.FormatFps(snapshot.Fps) : "--") + "\n");
         tooltip.Append(Loc.Tf("dtr.vram_line", snapshot.SecondaryText) + "\n");

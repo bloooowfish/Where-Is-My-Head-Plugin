@@ -45,6 +45,7 @@ internal sealed class Configuration : IPluginConfiguration, IRuntimeConfiguratio
     public bool EnableNvmlPower { get; set; }
     public bool EcoFpsLimitEnabled { get; set; }
     public int EcoFpsLimit { get; set; } = 30;
+    public bool UseCustomDarkTheme { get; set; } = true;
     public Dictionary<string, SerializedHotkeyBinding> Hotkeys { get; set; } = new();
 
     public RenderPolicy ToRenderPolicy() => RenderPolicy.FromConfiguration(this);

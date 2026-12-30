@@ -8,7 +8,7 @@ using WhereIsMyHead.Runtime;
 
 namespace WhereIsMyHead.Ui;
 
-// Standalone high-contrast recovery overlay drawn FIRST in Plugin.DrawUi() inside an isolated try/catch.
+// Standalone high-contrast recovery overlay drawn right after StandbyOverlay in Plugin.DrawUi() inside an isolated try/catch.
 // Never click-through, never Esc-closable, independent of Dalamud theme colors.
 internal sealed class RecoveryBar
 {
@@ -21,15 +21,15 @@ internal sealed class RecoveryBar
         ImGuiWindowFlags.NoNav |
         ImGuiWindowFlags.NoMove;
 
-    private static readonly Vector4 WindowBgColor = new(0.10f, 0.12f, 0.16f, 0.96f);
-    private static readonly Vector4 AlertBgColor = new(0.24f, 0.15f, 0.06f, 0.98f);
-    private static readonly Vector4 BorderColor = new(0.60f, 0.72f, 0.88f, 0.80f);
-    private static readonly Vector4 AlertBorderColor = new(0.95f, 0.70f, 0.25f, 0.95f);
-    private static readonly Vector4 ButtonColor = new(0.20f, 0.25f, 0.33f, 0.96f);
-    private static readonly Vector4 ButtonHoveredColor = new(0.30f, 0.42f, 0.58f, 1.00f);
-    private static readonly Vector4 ButtonActiveColor = new(0.20f, 0.34f, 0.52f, 1.00f);
-    private static readonly Vector4 TextColor = new(0.96f, 0.97f, 1.00f, 1.00f);
-    private static readonly Vector4 MutedTextColor = new(0.75f, 0.80f, 0.88f, 1.00f);
+    private static readonly Vector4 WindowBgColor = WimhTheme.Sidebar with { W = 0.96f };
+    private static readonly Vector4 AlertBgColor = WimhTheme.Hex(0x2B1E0A, 0.98f);
+    private static readonly Vector4 BorderColor = WimhTheme.BorderStrong with { W = 0.90f };
+    private static readonly Vector4 AlertBorderColor = WimhTheme.Warning with { W = 0.95f };
+    private static readonly Vector4 ButtonColor = WimhTheme.ButtonBg with { W = 0.96f };
+    private static readonly Vector4 ButtonHoveredColor = WimhTheme.ButtonHover with { W = 1.00f };
+    private static readonly Vector4 ButtonActiveColor = WimhTheme.ButtonActive with { W = 1.00f };
+    private static readonly Vector4 TextColor = WimhTheme.TextStrong;
+    private static readonly Vector4 MutedTextColor = WimhTheme.TextMuted;
 
     private readonly object alertGate = new();
     private readonly Configuration configuration;
@@ -123,12 +123,12 @@ internal sealed class RecoveryBar
         ImGui.SetNextWindowPos(placement.Position, ImGuiCond.Always, placement.Pivot);
 
         ImGui.PushStyleVar(ImGuiStyleVar.Alpha, this.currentAlpha);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, WimhWidgets.Px(6f));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, WimhWidgets.Px(WimhTheme.RadiusMd));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, WimhWidgets.Px(1f));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, WimhWidgets.Px(9f, 6f));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, WimhWidgets.Px(10f, 6f));
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, WimhWidgets.Px(6f, 0f));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, WimhWidgets.Px(8f, 3f));
-        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, WimhWidgets.Px(4f));
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, WimhWidgets.Px(WimhTheme.RadiusSm));
 
         ImGui.PushStyleColor(ImGuiCol.WindowBg, hasAlert ? AlertBgColor : WindowBgColor);
         ImGui.PushStyleColor(ImGuiCol.Border, hasAlert ? AlertBorderColor : BorderColor);
@@ -177,7 +177,7 @@ internal sealed class RecoveryBar
 
     private void DrawAlertContent(string text)
     {
-        WimhWidgets.DrawIcon(FontAwesomeIcon.ExclamationTriangle, ImGuiColors.WarningForeground);
+        WimhWidgets.DrawIcon(FontAwesomeIcon.ExclamationTriangle, WimhTheme.Warning);
         ImGui.SameLine();
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted(text);

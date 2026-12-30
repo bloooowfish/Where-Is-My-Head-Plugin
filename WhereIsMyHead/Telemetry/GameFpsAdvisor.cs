@@ -20,7 +20,11 @@ internal readonly record struct GameFpsAdvice(
     bool ChillFramesLoaded,
     GameFpsAdviceSeverity Severity,
     string Summary,
-    string[] Recommendations);
+    string[] Recommendations,
+    bool SettingsUnreadable = false,
+    bool FpsUncapped = false,
+    bool InactiveCapOff = false,
+    bool AfkCapOff = false);
 
 /// <summary>
 /// Read-only advisor inspecting FFXIV's native frame-rate settings and ChillFrames presence.
@@ -74,7 +78,12 @@ internal static class GameFpsAdvisor
             recommendations.Add("ChillFrames is loaded. Prefer ChillFrames for FPS limiting to avoid competing limiters.");
         }
 
-        if (fps is null && fpsInActive is null && fpsDownAfk is null)
+        var settingsUnreadable = fps is null && fpsInActive is null && fpsDownAfk is null;
+        var fpsUncapped = fps is 0;
+        var inactiveCapOff = fpsInActive is 0;
+        var afkCapOff = fpsDownAfk is 0;
+
+        if (settingsUnreadable)
         {
             return new GameFpsAdvice(
                 FpsRaw: null,
@@ -83,16 +92,17 @@ internal static class GameFpsAdvisor
                 ChillFramesLoaded: chillFramesLoaded,
                 Severity: GameFpsAdviceSeverity.Info,
                 Summary: "Unable to read in-game FPS settings.",
-                Recommendations: [.. recommendations]);
+                Recommendations: [.. recommendations],
+                SettingsUnreadable: true);
         }
 
-        if (fps is 0 && !chillFramesLoaded)
+        if (fpsUncapped && !chillFramesLoaded)
             recommendations.Add("In-game frame rate limit is set to None. Capping FPS in System Configuration reduces peak GPU load.");
 
-        if (fpsInActive is 0 && !chillFramesLoaded)
+        if (inactiveCapOff && !chillFramesLoaded)
             recommendations.Add("Enable \"Limit frame rate when client is inactive\" in System Configuration to lower background GPU usage.");
 
-        if (fpsDownAfk is 0 && !chillFramesLoaded)
+        if (afkCapOff && !chillFramesLoaded)
             recommendations.Add("Enable \"Limit frame rate when away from keyboard\" in System Configuration to lower AFK GPU usage.");
 
         if (chillFramesLoaded)
@@ -104,7 +114,11 @@ internal static class GameFpsAdvisor
                 ChillFramesLoaded: true,
                 Severity: GameFpsAdviceSeverity.Info,
                 Summary: "ChillFrames detected — using its FPS limits is recommended.",
-                Recommendations: [.. recommendations]);
+                Recommendations: [.. recommendations],
+                SettingsUnreadable: false,
+                FpsUncapped: fpsUncapped,
+                InactiveCapOff: inactiveCapOff,
+                AfkCapOff: afkCapOff);
         }
 
         if (recommendations.Count == 0)
@@ -116,7 +130,11 @@ internal static class GameFpsAdvisor
                 ChillFramesLoaded: false,
                 Severity: GameFpsAdviceSeverity.Good,
                 Summary: "In-game FPS limits are configured for background and AFK savings.",
-                Recommendations: []);
+                Recommendations: [],
+                SettingsUnreadable: false,
+                FpsUncapped: fpsUncapped,
+                InactiveCapOff: inactiveCapOff,
+                AfkCapOff: afkCapOff);
         }
 
         return new GameFpsAdvice(
@@ -128,7 +146,11 @@ internal static class GameFpsAdvisor
             Summary: recommendations.Count == 1
                 ? "1 in-game FPS setting can reduce idle GPU usage."
                 : $"{recommendations.Count} in-game FPS settings can reduce idle GPU usage.",
-            Recommendations: [.. recommendations]);
+            Recommendations: [.. recommendations],
+            SettingsUnreadable: false,
+            FpsUncapped: fpsUncapped,
+            InactiveCapOff: inactiveCapOff,
+            AfkCapOff: afkCapOff);
     }
 
     private static uint? TryReadUInt(IGameConfig gameConfig, SystemConfigOption option)

@@ -305,4 +305,78 @@ internal static class PolicyResolver
 
     private static bool IsDutyPopActive(DateTime? dutyPopUtc, DateTime utcNow) =>
         dutyPopUtc is { } pop && utcNow >= pop && utcNow - pop < DutyPopSafetyWindow;
+
+    public static AutomationUiState BuildAutomationUiState(
+        AutomationSettings rules,
+        in ContextSnapshot context,
+        in AutomationState state,
+        in PolicyDecision decision,
+        DateTime utcNow)
+    {
+        var enabled = rules.Enabled;
+        var batteryOnlyAcPaused = enabled && context.IsLoggedIn && rules.BatteryOnlyAuto && !context.IsOnBattery;
+        var bgDelay = Math.Max(0, rules.BatteryOnlyAuto ? rules.BatteryDelaySeconds : rules.BackgroundDelaySeconds);
+
+        PolicyReason? activeRestore =
+            decision.World3D.Source == PolicySource.AutoRestore ? decision.World3D.Reason :
+            decision.WorldSpaceUi.Source == PolicySource.AutoRestore ? decision.WorldSpaceUi.Reason :
+            decision.Game2DUi.Source == PolicySource.AutoRestore ? decision.Game2DUi.Reason :
+            null;
+
+        PolicyReason? activeSave =
+            decision.World3D.Source == PolicySource.AutoSave && !decision.World3D.Enabled ? decision.World3D.Reason :
+            decision.WorldSpaceUi.Source == PolicySource.AutoSave && !decision.WorldSpaceUi.Enabled ? decision.WorldSpaceUi.Reason :
+            null;
+
+        var rawTriggerActive =
+            state.BackgroundLatched ||
+            (rules.AfkEnabled && context.IsAfk) ||
+            (rules.IdleEnabled && (context.IsIdle || context.IdleSeconds >= Math.Max(0, rules.IdleDelaySeconds))) ||
+            state.CraftingLatched;
+        var deferredByZoneChange =
+            enabled &&
+            context.IsLoggedIn &&
+            !batteryOnlyAcPaused &&
+            activeRestore is null &&
+            activeSave is null &&
+            context.IsBetweenAreas &&
+            !state.LastAutoSaveActive &&
+            rawTriggerActive;
+
+        PolicyReason? waitingTrigger = null;
+        var waitElapsed = 0;
+        var waitTarget = 0;
+        if (enabled && context.IsLoggedIn && !batteryOnlyAcPaused && activeRestore is null && activeSave is null && !deferredByZoneChange)
+        {
+            if (rules.BackgroundEnabled && state.BackgroundSinceUtc is { } bgSince && !state.BackgroundLatched)
+            {
+                waitingTrigger = context.IsWindowMinimized ? PolicyReason.Minimized : PolicyReason.Background;
+                waitTarget = bgDelay;
+                waitElapsed = (int)Math.Clamp((utcNow - bgSince).TotalSeconds, 0, waitTarget);
+            }
+            else if (rules.CraftingEnabled && state.CraftingSinceUtc is { } craftSince && !state.CraftingLatched)
+            {
+                waitingTrigger = PolicyReason.Crafting;
+                waitTarget = Math.Max(0, rules.CraftingDelaySeconds);
+                waitElapsed = (int)Math.Clamp((utcNow - craftSince).TotalSeconds, 0, waitTarget);
+            }
+        }
+
+        return new AutomationUiState(
+            Enabled: enabled,
+            BatteryOnlyAcPaused: batteryOnlyAcPaused,
+            DeferredByZoneChange: deferredByZoneChange,
+            ActiveRestoreReason: activeRestore,
+            ActiveSaveReason: activeSave,
+            WaitingTrigger: waitingTrigger,
+            WaitElapsedSeconds: waitElapsed,
+            WaitTargetSeconds: waitTarget,
+            BackgroundEnabled: rules.BackgroundEnabled,
+            BackgroundDelaySeconds: bgDelay,
+            MinimizedOnly: rules.MinimizedOnly,
+            AfkEnabled: rules.AfkEnabled,
+            IdleEnabled: rules.IdleEnabled,
+            CraftingEnabled: rules.CraftingEnabled,
+            SuppressWorldSpaceUi: rules.SuppressWorldSpaceUi);
+    }
 }

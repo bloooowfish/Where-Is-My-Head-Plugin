@@ -33,7 +33,13 @@ internal readonly record struct EffectMeasureTickOutput(
     double PhaseDurationSeconds,
     double Progress,
     EffectMeasurementResult? Result,
-    string StatusText);
+    string StatusText)
+{
+    public double RemainingSeconds =>
+        this.Phase is EffectMeasurePhase.SamplingOn or EffectMeasurePhase.Settling or EffectMeasurePhase.SamplingOff
+            ? Math.Max(0.0, this.PhaseDurationSeconds - this.PhaseElapsedSeconds)
+            : 0.0;
+}
 
 /// <summary>
 /// Pure state machine measuring rendering effect:

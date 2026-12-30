@@ -1,10 +1,13 @@
 using System;
+using WhereIsMyHead.Localization;
 using WhereIsMyHead.Runtime;
+using WhereIsMyHead.Telemetry;
 using WhereIsMyHead.Ui;
 using Xunit;
 
 namespace WhereIsMyHead.Tests;
 
+[Collection("Localization")]
 public sealed class DiagnosticPresentationTests
 {
     [Fact]
@@ -138,6 +141,145 @@ public sealed class DiagnosticPresentationTests
         Assert.True(DiagnosticPresentation.MatchesLogCategory("12:00:00 3D world state: Armed / DisabledByPolicy / None", ActivityLogCategory.Hook));
         Assert.True(DiagnosticPresentation.MatchesLogCategory("12:00:00 Preset Eco (3D OFF) requested (preset bar).", ActivityLogCategory.Policy));
         Assert.True(DiagnosticPresentation.MatchesLogCategory("12:00:00 Automation enabled (window).", ActivityLogCategory.Auto));
+    }
+
+    [Fact]
+    public void LocalizedSourcePill_OnlyShowsForAutoSafetyOrHookFault()
+    {
+        Loc.Apply("en");
+        Assert.Null(DiagnosticPresentation.LocalizedSourcePill(new AreaDecision(RenderArea.World3D, true, PolicySource.Saved, PolicyReason.SavedSetting)));
+        Assert.Null(DiagnosticPresentation.LocalizedSourcePill(new AreaDecision(RenderArea.World3D, false, PolicySource.Manual, PolicyReason.ManualOverride)));
+        Assert.Equal("Auto", DiagnosticPresentation.LocalizedSourcePill(new AreaDecision(RenderArea.World3D, false, PolicySource.AutoSave, PolicyReason.Background)));
+        Assert.Equal("combat restore", DiagnosticPresentation.LocalizedSourcePill(new AreaDecision(RenderArea.World3D, true, PolicySource.AutoRestore, PolicyReason.Combat)));
+        Assert.Equal("Hook fault", DiagnosticPresentation.LocalizedSourcePill(new AreaDecision(RenderArea.World3D, true, PolicySource.Safety, PolicyReason.HookQuarantined)));
+        Assert.Equal("Duty ready", DiagnosticPresentation.LocalizedSourcePill(new AreaDecision(RenderArea.World3D, true, PolicySource.Safety, PolicyReason.DutyPop)));
+    }
+
+    [Fact]
+    public void FormatAutomationStatusAndHeadline_LocalizeInKoreanWithoutRawEnglish()
+    {
+        Loc.Apply("ko");
+        try
+        {
+            var offState = new AutomationUiState(
+                Enabled: false, BatteryOnlyAcPaused: false, DeferredByZoneChange: false,
+                ActiveRestoreReason: null, ActiveSaveReason: null, WaitingTrigger: null,
+                WaitElapsedSeconds: 0, WaitTargetSeconds: 0,
+                BackgroundEnabled: true, BackgroundDelaySeconds: 10, MinimizedOnly: false,
+                AfkEnabled: true, IdleEnabled: false, CraftingEnabled: false, SuppressWorldSpaceUi: false);
+            var offText = DiagnosticPresentation.FormatAutomationStatus(in offState);
+            Assert.Contains("꺼짐", offText);
+            Assert.DoesNotContain("automation off", offText, StringComparison.OrdinalIgnoreCase);
+
+            var waitState = offState with
+            {
+                Enabled = true,
+                WaitingTrigger = PolicyReason.Background,
+                WaitElapsedSeconds = 6,
+                WaitTargetSeconds = 10,
+            };
+            var waitText = DiagnosticPresentation.FormatAutomationStatus(in waitState);
+            Assert.Contains("6", waitText);
+            Assert.Contains("10", waitText);
+
+            var acState = offState with { Enabled = true, BatteryOnlyAcPaused = true };
+            Assert.Contains("AC", DiagnosticPresentation.FormatAutomationStatus(in acState));
+            Assert.Contains("배터리", DiagnosticPresentation.FormatAutomationStatus(in acState));
+
+            var ecoDecision = new PolicyDecision(
+                new(RenderArea.Game2DUi, true, PolicySource.Saved, PolicyReason.SavedSetting),
+                new(RenderArea.WorldSpaceUi, true, PolicySource.Saved, PolicyReason.SavedSetting),
+                new(RenderArea.World3D, false, PolicySource.Manual, PolicyReason.ManualOverride),
+                OverallStatus.Saving,
+                "3D OFF");
+            Assert.Contains("3D", DiagnosticPresentation.LocalizedStatusHeadline(in ecoDecision, in offState));
+            Assert.Contains("절약", DiagnosticPresentation.LocalizedStatusHeadline(in ecoDecision, in offState));
+        }
+        finally
+        {
+            Loc.Apply("en");
+        }
+    }
+
+    [Fact]
+    public void FormatFpsAdvice_UsesStructuredBooleansInKoreanAndEnglish()
+    {
+        Loc.Apply("ko");
+        try
+        {
+            var hint = GameFpsAdvisor.Evaluate(fps: 0, fpsInActive: 0, fpsDownAfk: 1, chillFramesLoaded: false);
+            Assert.Contains("2개", DiagnosticPresentation.FormatFpsAdviceSummary(in hint));
+            Assert.Equal(2, DiagnosticPresentation.FormatFpsAdviceRecommendations(in hint).Count);
+
+            var chill = GameFpsAdvisor.Evaluate(fps: 0, fpsInActive: 0, fpsDownAfk: 0, chillFramesLoaded: true);
+            Assert.Contains("ChillFrames", DiagnosticPresentation.FormatFpsAdviceSummary(in chill));
+            Assert.Single(DiagnosticPresentation.FormatFpsAdviceRecommendations(in chill));
+
+            var unreadable = GameFpsAdvisor.Evaluate(null, null, null, chillFramesLoaded: false);
+            Assert.Empty(DiagnosticPresentation.FormatFpsAdviceRecommendations(in unreadable));
+        }
+        finally
+        {
+            Loc.Apply("en");
+        }
+    }
+
+    [Fact]
+    public void FormatMeasurePhase_IncludesRemainingSeconds()
+    {
+        Loc.Apply("ko");
+        try
+        {
+            var tick = new EffectMeasureTickOutput(
+                EffectMeasurePhase.SamplingOn,
+                RenderPolicy.AllEnabled,
+                PhaseElapsedSeconds: 3.2,
+                PhaseDurationSeconds: 10.0,
+                Progress: 0.32,
+                Result: null,
+                StatusText: "Measuring baseline...");
+            Assert.Contains("7", DiagnosticPresentation.FormatMeasurePhase(in tick));
+        }
+        finally
+        {
+            Loc.Apply("en");
+        }
+    }
+
+    [Fact]
+    public void LocalizeAbortReason_MapsKnownStringsInKorean()
+    {
+        Loc.Apply("ko");
+        try
+        {
+            Assert.Contains("취소", DiagnosticPresentation.LocalizeAbortReason("Cancelled by user."));
+            Assert.Contains("로그아웃", DiagnosticPresentation.LocalizeAbortReason("Aborted: logged out."));
+            Assert.Contains("임무", DiagnosticPresentation.LocalizeAbortReason("Aborted: duty ready."));
+            Assert.Contains("전투", DiagnosticPresentation.LocalizeAbortReason("Aborted: entered combat."));
+            Assert.Equal("Custom reason", DiagnosticPresentation.LocalizeAbortReason("Custom reason"));
+        }
+        finally
+        {
+            Loc.Apply("en");
+        }
+    }
+
+    [Fact]
+    public void LocalizePowerText_MapsSystemAndNvmlFormatsInKorean()
+    {
+        Loc.Apply("ko");
+        try
+        {
+            Assert.Equal("시스템 전체 21 W", DiagnosticPresentation.LocalizePowerText("System 21 W"));
+            Assert.Equal("GPU 보드 62 W · 54°C", DiagnosticPresentation.LocalizePowerText("GPU board 62 W · 54°C"));
+            Assert.Equal("GPU 보드 62 W", DiagnosticPresentation.LocalizePowerText("GPU board 62 W"));
+            Assert.Equal("GPU 54°C", DiagnosticPresentation.LocalizePowerText("GPU 54°C"));
+            Assert.Equal("unknown", DiagnosticPresentation.LocalizePowerText("unknown"));
+        }
+        finally
+        {
+            Loc.Apply("en");
+        }
     }
 
     private static HookDiagnosticsSnapshot Snapshot(InstallState install, PolicyState policy) =>

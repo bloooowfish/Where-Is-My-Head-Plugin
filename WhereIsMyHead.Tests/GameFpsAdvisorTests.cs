@@ -32,6 +32,10 @@ public sealed class GameFpsAdvisorTests
 
         Assert.Equal(GameFpsAdviceSeverity.Info, advice.Severity);
         Assert.False(advice.ChillFramesLoaded);
+        Assert.True(advice.SettingsUnreadable);
+        Assert.False(advice.FpsUncapped);
+        Assert.False(advice.InactiveCapOff);
+        Assert.False(advice.AfkCapOff);
         Assert.Empty(advice.Recommendations);
         Assert.Contains("Unable to read", advice.Summary);
     }
@@ -42,6 +46,10 @@ public sealed class GameFpsAdvisorTests
         var advice = GameFpsAdvisor.Evaluate(fps: 1u, fpsInActive: 1u, fpsDownAfk: 1u, chillFramesLoaded: false);
 
         Assert.Equal(GameFpsAdviceSeverity.Good, advice.Severity);
+        Assert.False(advice.SettingsUnreadable);
+        Assert.False(advice.FpsUncapped);
+        Assert.False(advice.InactiveCapOff);
+        Assert.False(advice.AfkCapOff);
         Assert.Empty(advice.Recommendations);
     }
 
@@ -51,6 +59,10 @@ public sealed class GameFpsAdvisorTests
         var advice = GameFpsAdvisor.Evaluate(fps: 0u, fpsInActive: 0u, fpsDownAfk: 0u, chillFramesLoaded: false);
 
         Assert.Equal(GameFpsAdviceSeverity.Hint, advice.Severity);
+        Assert.False(advice.SettingsUnreadable);
+        Assert.True(advice.FpsUncapped);
+        Assert.True(advice.InactiveCapOff);
+        Assert.True(advice.AfkCapOff);
         Assert.Equal(3, advice.Recommendations.Length);
         Assert.Contains("3 in-game FPS settings", advice.Summary);
     }
@@ -61,6 +73,10 @@ public sealed class GameFpsAdvisorTests
         var advice = GameFpsAdvisor.Evaluate(fps: 1u, fpsInActive: 0u, fpsDownAfk: 1u, chillFramesLoaded: false);
 
         Assert.Equal(GameFpsAdviceSeverity.Hint, advice.Severity);
+        Assert.False(advice.SettingsUnreadable);
+        Assert.False(advice.FpsUncapped);
+        Assert.True(advice.InactiveCapOff);
+        Assert.False(advice.AfkCapOff);
         Assert.Single(advice.Recommendations);
         Assert.Contains("1 in-game FPS setting", advice.Summary);
     }
@@ -72,6 +88,10 @@ public sealed class GameFpsAdvisorTests
 
         Assert.Equal(GameFpsAdviceSeverity.Info, advice.Severity);
         Assert.True(advice.ChillFramesLoaded);
+        Assert.False(advice.SettingsUnreadable);
+        Assert.True(advice.FpsUncapped);
+        Assert.True(advice.InactiveCapOff);
+        Assert.True(advice.AfkCapOff);
         Assert.Single(advice.Recommendations);
         Assert.Contains("ChillFrames", advice.Summary);
     }

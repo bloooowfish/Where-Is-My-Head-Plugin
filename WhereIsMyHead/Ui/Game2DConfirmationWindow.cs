@@ -12,7 +12,6 @@ namespace WhereIsMyHead.Ui;
 // Drawn inside an isolated try/catch in Plugin.DrawUi() right after RecoveryBar.
 internal sealed class Game2DConfirmationWindow
 {
-    private const string WindowTitle = "Confirm Game 2D UI OFF###WhereIsMyHeadGame2DConfirm";
     private const ImGuiWindowFlags WindowFlags =
         ImGuiWindowFlags.NoCollapse |
         ImGuiWindowFlags.NoResize |
@@ -21,8 +20,8 @@ internal sealed class Game2DConfirmationWindow
         ImGuiWindowFlags.NoMove |
         ImGuiWindowFlags.NoNav;
 
-    private static readonly Vector4 BgColor = new(0.11f, 0.12f, 0.16f, 0.97f);
-    private static readonly Vector4 BorderColor = new(0.95f, 0.72f, 0.25f, 0.90f);
+    private static readonly Vector4 BgColor = WimhTheme.Surface with { W = 0.98f };
+    private static readonly Vector4 BorderColor = WimhTheme.Warning with { W = 0.90f };
 
     private readonly Configuration configuration;
     private readonly RenderPolicyCoordinator coordinator;
@@ -79,36 +78,37 @@ internal sealed class Game2DConfirmationWindow
 
         ImGui.PushStyleColor(ImGuiCol.WindowBg, BgColor);
         ImGui.PushStyleColor(ImGuiCol.Border, BorderColor);
+        ImGui.PushStyleColor(ImGuiCol.Text, WimhTheme.Text);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, WimhWidgets.Px(1.5f));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, WimhWidgets.Px(6f));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, WimhWidgets.Px(14f, 12f));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, WimhWidgets.Px(WimhTheme.RadiusLg));
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, WimhWidgets.Px(WimhTheme.RadiusSm));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, WimhWidgets.Px(16f, 14f));
 
         try
         {
-            if (ImGui.Begin(WindowTitle, WindowFlags))
+            var windowTitle = $"{Loc.T("confirm.window_title")}###WhereIsMyHeadGame2DConfirm";
+            if (ImGui.Begin(windowTitle, WindowFlags))
             {
-                WimhWidgets.DrawIcon(FontAwesomeIcon.ExclamationTriangle, ImGuiColors.WarningForeground);
-                ImGui.SameLine();
-                ImGui.TextColored(ImGuiColors.WarningForeground, Loc.T("confirm.title"));
+                WimhWidgets.DrawIcon(FontAwesomeIcon.ExclamationTriangle, WimhTheme.Warning);
+                ImGui.SameLine(0f, WimhWidgets.Px(7f));
+                ImGui.TextColored(WimhTheme.Warning, Loc.T("confirm.title"));
 
                 WimhWidgets.VerticalSpace(4f);
                 ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + WimhWidgets.Px(390f));
-                ImGui.TextUnformatted(Loc.T("confirm.body"));
+                ImGui.TextColored(WimhTheme.TextMuted, Loc.T("confirm.body"));
                 ImGui.PopTextWrapPos();
 
                 WimhWidgets.VerticalSpace(8f);
                 var remaining = Math.Max(0.0, this.state.RemainingSeconds);
                 var fraction = (float)Math.Clamp(remaining / Game2DConfirmationState.DefaultTimeoutSeconds, 0.0, 1.0);
-                ImGui.PushStyleColor(ImGuiCol.PlotHistogram, ImGuiColors.WarningForeground);
-                ImGui.ProgressBar(fraction, new Vector2(-1f, WimhWidgets.Px(8f)), string.Empty);
-                ImGui.PopStyleColor();
+                WimhWidgets.ThinProgressBar(fraction, 6f, WimhTheme.Warning);
 
                 ImGui.TextColored(
-                    ImGuiColors.DalamudGrey2,
+                    WimhTheme.TextMuted,
                     Loc.Tf("confirm.countdown", (int)Math.Ceiling(remaining)));
 
                 WimhWidgets.VerticalSpace(8f);
-                if (ImGui.Button(Loc.T("confirm.keep_off"), WimhWidgets.Px(120f, 0f)))
+                if (WimhWidgets.SecondaryButton(Loc.T("confirm.keep_off"), WimhWidgets.Px(120f, 0f)))
                 {
                     this.state.Confirm();
                     this.configuration.HasConfirmedGame2DOffOnce = true;
@@ -117,7 +117,7 @@ internal sealed class Game2DConfirmationWindow
                 }
 
                 ImGui.SameLine();
-                if (ImGui.Button(Loc.T("confirm.turn_on"), WimhWidgets.Px(130f, 0f)))
+                if (WimhWidgets.PrimaryButton(Loc.T("confirm.turn_on"), WimhWidgets.Px(130f, 0f)))
                 {
                     this.state.Revert();
                     this.coordinator.SetManualArea(RenderArea.Game2DUi, true, "confirmation revert");
@@ -128,8 +128,8 @@ internal sealed class Game2DConfirmationWindow
         finally
         {
             ImGui.End();
-            ImGui.PopStyleVar(3);
-            ImGui.PopStyleColor(2);
+            ImGui.PopStyleVar(4);
+            ImGui.PopStyleColor(3);
         }
     }
 }

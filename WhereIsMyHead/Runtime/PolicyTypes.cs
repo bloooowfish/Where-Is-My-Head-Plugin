@@ -282,6 +282,23 @@ internal sealed class AutomationSettings
     public int BatteryDelaySeconds { get; set; } = 3;
 }
 
+internal readonly record struct AutomationUiState(
+    bool Enabled,
+    bool BatteryOnlyAcPaused,
+    bool DeferredByZoneChange,
+    PolicyReason? ActiveRestoreReason,
+    PolicyReason? ActiveSaveReason,
+    PolicyReason? WaitingTrigger,
+    int WaitElapsedSeconds,
+    int WaitTargetSeconds,
+    bool BackgroundEnabled,
+    int BackgroundDelaySeconds,
+    bool MinimizedOnly,
+    bool AfkEnabled,
+    bool IdleEnabled,
+    bool CraftingEnabled,
+    bool SuppressWorldSpaceUi);
+
 internal readonly record struct AutomationState(
     DateTime? BackgroundSinceUtc = null,
     DateTime? CraftingSinceUtc = null,

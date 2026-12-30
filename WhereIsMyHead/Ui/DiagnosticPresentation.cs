@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using WhereIsMyHead.Localization;
 using WhereIsMyHead.Runtime;
+using WhereIsMyHead.Telemetry;
 
 namespace WhereIsMyHead.Ui;
 
@@ -14,8 +17,19 @@ internal enum ActivityLogCategory
     Gpu = 5,
 }
 
-internal static class DiagnosticPresentation
+internal static partial class DiagnosticPresentation
 {
+    [GeneratedRegex(@"^System\s+([0-9]+(?:\.[0-9]+)?)\s+W$", RegexOptions.CultureInvariant)]
+    private static partial Regex SystemPowerRegex();
+
+    [GeneratedRegex(@"^GPU board\s+([0-9]+(?:\.[0-9]+)?)\s+W\s*·\s*([0-9]+)\s*°C$", RegexOptions.CultureInvariant)]
+    private static partial Regex GpuBoardTempRegex();
+
+    [GeneratedRegex(@"^GPU board\s+([0-9]+(?:\.[0-9]+)?)\s+W$", RegexOptions.CultureInvariant)]
+    private static partial Regex GpuBoardRegex();
+
+    [GeneratedRegex(@"^GPU\s+([0-9]+)\s*°C$", RegexOptions.CultureInvariant)]
+    private static partial Regex GpuTempRegex();
     public static string[] GetActivityCategoryLabels() =>
     [
         Loc.T("diag.cat_all"),
@@ -38,12 +52,21 @@ internal static class DiagnosticPresentation
         _ => area.ToString(),
     };
 
+    public static string AreaSubtitle(RenderArea area) => area switch
+    {
+        RenderArea.World3D => Loc.T("layer.world3d_sub"),
+        RenderArea.WorldSpaceUi => Loc.T("layer.worldspace_sub"),
+        RenderArea.Game2DUi => Loc.T("layer.game2d_sub"),
+        _ => string.Empty,
+    };
+
     public static string PresetLabel(RenderPreset preset) => preset switch
     {
         RenderPreset.Full => Loc.T("preset.full"),
         RenderPreset.Eco3D => Loc.T("preset.eco3d"),
         RenderPreset.UiOnly => Loc.T("preset.uionly"),
         RenderPreset.Blackout => Loc.T("preset.blackout"),
+        RenderPreset.Custom => Loc.T("preset.custom"),
         _ => RenderPolicy.PresetLabel(preset),
     };
 
@@ -132,6 +155,31 @@ internal static class DiagnosticPresentation
         _ => reason.ToString(),
     };
 
+    public static string LocalizedReasonShort(PolicyReason reason) => reason switch
+    {
+        PolicyReason.SavedSetting => Loc.T("reason.saved"),
+        PolicyReason.AutoApplyDisabled => Loc.T("reason.not_applied"),
+        PolicyReason.LoggedOut => Loc.T("reason.logged_out"),
+        PolicyReason.HookQuarantined => Loc.T("reason.hook_issue"),
+        PolicyReason.DutyPop => Loc.T("reason.duty_ready"),
+        PolicyReason.ExternalRestoreLease => Loc.T("reason.external"),
+        PolicyReason.TemporaryRestore => Loc.T("reason.paused"),
+        PolicyReason.ManualOverride => Loc.T("reason.manual"),
+        PolicyReason.Combat => Loc.T("reason.combat"),
+        PolicyReason.Duty => Loc.T("reason.duty"),
+        PolicyReason.Cutscene => Loc.T("reason.cutscene"),
+        PolicyReason.Gpose => Loc.T("reason.gpose"),
+        PolicyReason.Portrait => Loc.T("reason.portrait"),
+        PolicyReason.Background => Loc.T("reason.background"),
+        PolicyReason.Minimized => Loc.T("reason.minimized"),
+        PolicyReason.Afk => Loc.T("reason.afk"),
+        PolicyReason.Idle => Loc.T("reason.idle"),
+        PolicyReason.Crafting => Loc.T("reason.crafting"),
+        PolicyReason.Battery => Loc.T("reason.battery"),
+        PolicyReason.BetweenAreasDeferred => Loc.T("reason.zone_change"),
+        _ => reason.ToString(),
+    };
+
     public static string SourceTag(AreaDecision decision) => decision.Source switch
     {
         PolicySource.Saved => decision.Reason == PolicyReason.AutoApplyDisabled ? "not applied" : "preset",
@@ -140,6 +188,188 @@ internal static class DiagnosticPresentation
         PolicySource.AutoRestore => $"auto: {ReasonShort(decision.Reason)}",
         PolicySource.Safety => $"safety: {ReasonShort(decision.Reason)}",
         _ => decision.Source.ToString(),
+    };
+
+    // MainWindow layer row pill: shown ONLY for active Automatic / Safety / Hook-fault overrides.
+    // Returns null for normal Saved / Manual states to keep the main panel calm and uncluttered.
+    public static string? LocalizedSourcePill(AreaDecision decision) => decision.Source switch
+    {
+        PolicySource.AutoSave => Loc.T("pill.auto"),
+        PolicySource.AutoRestore => Loc.Tf("pill.auto_restore", LocalizedReasonShort(decision.Reason)),
+        PolicySource.Safety when decision.Reason == PolicyReason.HookQuarantined => Loc.T("pill.hook_fault"),
+        PolicySource.Safety when decision.Reason == PolicyReason.DutyPop => Loc.T("pill.duty_ready"),
+        PolicySource.Safety when decision.Reason == PolicyReason.ExternalRestoreLease => Loc.T("pill.external"),
+        _ => null,
+    };
+
+    public static string LocalizedStatusHeadline(in PolicyDecision decision, in AutomationUiState autoState)
+    {
+        if (decision.Status == OverallStatus.Attention)
+            return Loc.T("headline.attention");
+
+        if (decision.Status == OverallStatus.Starting)
+            return Loc.T("headline.starting");
+
+        if (decision.Status == OverallStatus.Paused)
+            return Loc.T("headline.paused");
+
+        if (decision.Game2DUi.Source == PolicySource.Safety && decision.Game2DUi.Reason == PolicyReason.DutyPop)
+            return Loc.T("headline.duty_ready");
+
+        if (autoState.ActiveRestoreReason is { } restoreReason)
+            return Loc.Tf("headline.auto_restore", LocalizedReasonShort(restoreReason));
+
+        if (!decision.IsAnySuppressed)
+            return Loc.T("headline.all_on");
+
+        var preset = decision.EffectivePolicy.MatchPreset();
+        return preset switch
+        {
+            RenderPreset.Eco3D => Loc.T("headline.saving_3doff"),
+            RenderPreset.UiOnly => Loc.T("headline.saving_uionly"),
+            RenderPreset.Blackout => Loc.T("headline.saving_blackout"),
+            _ => Loc.T("headline.saving_custom"),
+        };
+    }
+
+    public static string FormatAutomationStatus(in AutomationUiState state)
+    {
+        if (!state.Enabled)
+            return Loc.T("auto_status.off");
+
+        if (state.ActiveRestoreReason is { } restoreReason)
+            return Loc.Tf("auto_status.restore_active", LocalizedReasonShort(restoreReason));
+
+        if (state.DeferredByZoneChange)
+            return Loc.T("auto_status.deferred_zone");
+
+        if (state.ActiveSaveReason is { } saveReason)
+            return Loc.Tf("auto_status.save_active", LocalizedReasonShort(saveReason));
+
+        if (state.BatteryOnlyAcPaused)
+            return Loc.T("auto_status.ac_paused");
+
+        if (state.WaitingTrigger is { } waiting && state.WaitTargetSeconds > 0)
+            return Loc.Tf("auto_status.waiting", LocalizedReasonShort(waiting), state.WaitElapsedSeconds, state.WaitTargetSeconds);
+
+        var watchers = new List<string>(4);
+        if (state.BackgroundEnabled)
+        {
+            watchers.Add(state.MinimizedOnly
+                ? Loc.Tf("auto_status.watch_min", state.BackgroundDelaySeconds)
+                : Loc.Tf("auto_status.watch_bg", state.BackgroundDelaySeconds));
+        }
+
+        if (state.AfkEnabled)
+            watchers.Add(Loc.T("reason.afk"));
+        if (state.IdleEnabled)
+            watchers.Add(Loc.T("reason.idle"));
+        if (state.CraftingEnabled)
+            watchers.Add(Loc.T("reason.crafting"));
+
+        if (watchers.Count == 0)
+            return Loc.T("auto_status.watching_generic");
+
+        return Loc.Tf("auto_status.watching", string.Join(" · ", watchers));
+    }
+
+    public static string FormatFpsAdviceSummary(in GameFpsAdvice advice)
+    {
+        if (advice.ChillFramesLoaded)
+            return Loc.T("fps_advice.chillframes_summary");
+
+        if (advice.SettingsUnreadable)
+            return Loc.T("fps_advice.unreadable");
+
+        var count = (advice.FpsUncapped ? 1 : 0) +
+                    (advice.InactiveCapOff ? 1 : 0) +
+                    (advice.AfkCapOff ? 1 : 0);
+        return count switch
+        {
+            0 => Loc.T("fps_advice.good"),
+            1 => Loc.T("fps_advice.hint_one"),
+            _ => Loc.Tf("fps_advice.hint_many", count),
+        };
+    }
+
+    public static IReadOnlyList<string> FormatFpsAdviceRecommendations(in GameFpsAdvice advice)
+    {
+        if (advice.ChillFramesLoaded)
+            return [Loc.T("fps_advice.chillframes_rec")];
+
+        if (advice.SettingsUnreadable)
+            return [];
+
+        var list = new List<string>(3);
+        if (advice.FpsUncapped)
+            list.Add(Loc.T("fps_advice.rec_uncapped"));
+        if (advice.InactiveCapOff)
+            list.Add(Loc.T("fps_advice.rec_inactive"));
+        if (advice.AfkCapOff)
+            list.Add(Loc.T("fps_advice.rec_afk"));
+        return list;
+    }
+
+    public static string FormatMeasurePhase(in EffectMeasureTickOutput tick)
+    {
+        var secs = (int)Math.Ceiling(Math.Max(0.0, tick.RemainingSeconds));
+        return tick.Phase switch
+        {
+            EffectMeasurePhase.SamplingOn => Loc.Tf("measure.phase_on", secs),
+            EffectMeasurePhase.Settling => Loc.Tf("measure.phase_settle", secs),
+            EffectMeasurePhase.SamplingOff => Loc.Tf("measure.phase_off", secs),
+            EffectMeasurePhase.Completed => Loc.T("measure.phase_done"),
+            EffectMeasurePhase.Cancelled => Loc.T("measure.phase_cancelled"),
+            _ => Loc.T("measure.phase_ready"),
+        };
+    }
+
+    public static string LocalizeAbortReason(string reason) => reason switch
+    {
+        "Cancelled by user." => Loc.T("measure.abort_user"),
+        "Aborted: logged out." => Loc.T("measure.abort_logout"),
+        "Aborted: duty ready." => Loc.T("measure.abort_duty_pop"),
+        "Aborted: entered combat." => Loc.T("measure.abort_combat"),
+        "Measurement cancelled." => Loc.T("measure.abort_generic"),
+        _ => reason,
+    };
+
+    public static string LocalizePowerText(string rawPowerText)
+    {
+        var sys = SystemPowerRegex().Match(rawPowerText);
+        if (sys.Success)
+            return Loc.Tf("power.system_fmt", sys.Groups[1].Value);
+
+        var boardTemp = GpuBoardTempRegex().Match(rawPowerText);
+        if (boardTemp.Success)
+            return Loc.Tf("power.gpu_board_temp_fmt", boardTemp.Groups[1].Value, boardTemp.Groups[2].Value);
+
+        var board = GpuBoardRegex().Match(rawPowerText);
+        if (board.Success)
+            return Loc.Tf("power.gpu_board_fmt", board.Groups[1].Value);
+
+        var temp = GpuTempRegex().Match(rawPowerText);
+        if (temp.Success)
+            return Loc.Tf("power.gpu_temp_fmt", temp.Groups[1].Value);
+
+        return rawPowerText;
+    }
+
+    public static string ContextChipLabel(string key, int seconds = 0) => key switch
+    {
+        "active" => Loc.T("ctx.active"),
+        "bg" => Loc.T("ctx.bg"),
+        "minimized" => Loc.T("ctx.minimized"),
+        "afk" => Loc.T("ctx.afk"),
+        "idle" => Loc.Tf("ctx.idle", seconds),
+        "crafting" => Loc.T("ctx.crafting"),
+        "combat" => Loc.T("ctx.combat"),
+        "duty" => Loc.T("ctx.duty"),
+        "cutscene" => Loc.T("ctx.cutscene"),
+        "gpose" => Loc.T("ctx.gpose"),
+        "portrait" => Loc.T("ctx.portrait"),
+        "loading" => Loc.T("ctx.loading"),
+        _ => key,
     };
 
     public static string FormatDuration(TimeSpan elapsed)

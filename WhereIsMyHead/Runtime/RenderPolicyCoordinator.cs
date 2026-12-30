@@ -225,15 +225,32 @@ internal sealed class RenderPolicyCoordinator : IDisposable
     {
         var policy = RenderPolicy.FromPreset(preset);
         var now = this.utcNow();
+        var clearedManual = false;
         lock (this.gate)
         {
-            this.ManualOverride.EndTemporaryRestore();
-            this.ManualOverride.Set(RenderArea.Game2DUi, policy.Game2DUiEnabled);
-            this.ManualOverride.Set(RenderArea.WorldSpaceUi, policy.WorldSpaceUiEnabled);
-            this.ManualOverride.Set(RenderArea.World3D, policy.World3DEnabled);
+            var automationEnabled = this.configuration.Automation?.Enabled ?? false;
+            var savedAllOn = this.configuration.ToRenderPolicy() == RenderPolicy.AllEnabled;
+            if (preset == RenderPreset.Full &&
+                !automationEnabled &&
+                savedAllOn &&
+                !this.ManualOverride.IsRestoreActive(now))
+            {
+                this.ManualOverride.ClearAll();
+                clearedManual = true;
+            }
+            else
+            {
+                this.ManualOverride.EndTemporaryRestore();
+                this.ManualOverride.Set(RenderArea.Game2DUi, policy.Game2DUiEnabled);
+                this.ManualOverride.Set(RenderArea.WorldSpaceUi, policy.WorldSpaceUiEnabled);
+                this.ManualOverride.Set(RenderArea.World3D, policy.World3DEnabled);
+            }
         }
 
-        this.Reevaluate(now, forceApply: true, $"Preset {RenderPolicy.PresetLabel(preset)} requested ({source}).");
+        var msg = clearedManual
+            ? $"Preset {RenderPolicy.PresetLabel(preset)} requested; manual overrides cleared ({source})."
+            : $"Preset {RenderPolicy.PresetLabel(preset)} requested ({source}).";
+        this.Reevaluate(now, forceApply: true, msg);
     }
 
     public void SaveCurrentAsDefault(string source)
@@ -267,12 +284,23 @@ internal sealed class RenderPolicyCoordinator : IDisposable
     public void RestoreAllTemporary(TimeSpan? duration = null, string source = "manual")
     {
         var now = this.utcNow();
+        bool clearedInsteadOfPaused;
         lock (this.gate)
-            this.ManualOverride.StartTemporaryRestore(now, duration);
+        {
+            var automationEnabled = this.configuration.Automation?.Enabled ?? false;
+            var savedAllOn = this.configuration.ToRenderPolicy() == RenderPolicy.AllEnabled;
+            clearedInsteadOfPaused = duration is null && !automationEnabled && savedAllOn;
+            if (clearedInsteadOfPaused)
+                this.ManualOverride.ClearAll();
+            else
+                this.ManualOverride.StartTemporaryRestore(now, duration);
+        }
 
-        var msg = duration is { } d && d > TimeSpan.Zero
-            ? $"Temporary restore ON for {d.TotalMinutes:0.#}m ({source}). Saved settings preserved."
-            : $"Temporary restore ON ({source}). Saved settings preserved.";
+        var msg = clearedInsteadOfPaused
+            ? $"All rendering restored ON ({source})."
+            : duration is { } d && d > TimeSpan.Zero
+                ? $"Temporary restore ON for {d.TotalMinutes:0.#}m ({source}). Saved settings preserved."
+                : $"Temporary restore ON ({source}). Saved settings preserved.";
         this.Reevaluate(now, forceApply: true, msg);
     }
 
@@ -302,6 +330,21 @@ internal sealed class RenderPolicyCoordinator : IDisposable
     {
         lock (this.gate)
             return this.automationSummary;
+    }
+
+    public AutomationUiState GetAutomationUiState(DateTime? utcNow = null)
+    {
+        var now = utcNow ?? this.utcNow();
+        lock (this.gate)
+        {
+            var rules = this.configuration.Automation ?? new AutomationSettings();
+            return PolicyResolver.BuildAutomationUiState(
+                rules,
+                in this.currentContext,
+                in this.automationState,
+                in this.currentDecision,
+                now);
+        }
     }
 
     public void SetAutomationSettings(AutomationSettings settings, string source = "ui")

@@ -130,4 +130,43 @@ public sealed class EffectMeasurerTests
         Assert.Null(measurer.LastResult);
         Assert.Null(measurer.PreviousPolicy);
     }
+
+    [Fact]
+    public void RemainingSeconds_TracksActivePhaseAndZeroWhenInactive()
+    {
+        var measurer = new EffectMeasurer();
+        var idle = measurer.Tick(T0, null, 0, null, true, false, false);
+        Assert.Equal(0.0, idle.RemainingSeconds);
+
+        var start = measurer.Start(RenderPolicy.AllEnabled, T0);
+        Assert.Equal(10.0, start.RemainingSeconds, precision: 3);
+
+        var onMid = measurer.Tick(T0.AddSeconds(3.5), 70, 60, 4000u, true, false, false);
+        Assert.Equal(EffectMeasurePhase.SamplingOn, onMid.Phase);
+        Assert.Equal(6.5, onMid.RemainingSeconds, precision: 3);
+
+        var toSettling = measurer.Tick(T0.AddSeconds(10), 70, 60, 4000u, true, false, false);
+        Assert.Equal(EffectMeasurePhase.Settling, toSettling.Phase);
+        Assert.Equal(5.0, toSettling.RemainingSeconds, precision: 3);
+
+        var settlingMid = measurer.Tick(T0.AddSeconds(12), 40, 30, 3500u, true, false, false);
+        Assert.Equal(3.0, settlingMid.RemainingSeconds, precision: 3);
+
+        var toOff = measurer.Tick(T0.AddSeconds(15), 20, 30, 3200u, true, false, false);
+        Assert.Equal(EffectMeasurePhase.SamplingOff, toOff.Phase);
+        Assert.Equal(10.0, toOff.RemainingSeconds, precision: 3);
+
+        var offMid = measurer.Tick(T0.AddSeconds(21), 15, 30, 3100u, true, false, false);
+        Assert.Equal(4.0, offMid.RemainingSeconds, precision: 3);
+
+        var completed = measurer.Tick(T0.AddSeconds(25), 15, 30, 3100u, true, false, false);
+        Assert.Equal(EffectMeasurePhase.Completed, completed.Phase);
+        Assert.Equal(0.0, completed.RemainingSeconds);
+
+        // Cancelled also reports 0 remaining seconds.
+        measurer.Start(RenderPolicy.AllEnabled, T0.AddSeconds(30));
+        var cancelled = measurer.Cancel("User cancelled.", T0.AddSeconds(32));
+        Assert.Equal(EffectMeasurePhase.Cancelled, cancelled.Phase);
+        Assert.Equal(0.0, cancelled.RemainingSeconds);
+    }
 }

@@ -198,6 +198,126 @@ public sealed class RenderPolicyCoordinatorTests
     }
 
     [Fact]
+    public void RestoreAllTemporary_AndSetPresetFull_InManualOnlyMode_ReturnToFullWithoutPause()
+    {
+        var now = T0;
+        var config = new Configuration(); // Automation.Enabled=false, SavedPolicy=AllEnabled
+        using var hooks = new RenderHookController();
+        var log = new PluginLogBuffer();
+        using var coordinator = new RenderPolicyCoordinator(config, hooks, log, () => { }, () => now);
+        coordinator.MarkLoggedIn(true, now);
+
+        coordinator.SetManualArea(RenderArea.World3D, false, "test");
+        Assert.Equal(OverallStatus.Saving, coordinator.CurrentDecision.Status);
+
+        coordinator.RestoreAllTemporary(null, "test");
+        Assert.NotEqual(OverallStatus.Paused, coordinator.CurrentDecision.Status);
+        Assert.Equal(OverallStatus.Starting, coordinator.CurrentDecision.Status); // headless hooks are NotScanned
+        Assert.False(coordinator.GetManualOverrideSnapshot().HasAnyOverride);
+        Assert.Equal(RenderPolicy.AllEnabled, coordinator.EffectivePolicy);
+
+        var (armedDecision, _, _) = PolicyResolver.Resolve(
+            config.ToRenderPolicy(),
+            new ManualOverride(),
+            config.Automation,
+            new ContextSnapshot(IsLoggedIn: true, AnyHookStarting: false),
+            AutomationState.Empty,
+            now);
+        Assert.Equal(OverallStatus.Full, armedDecision.Status);
+
+        // Timed restore still enters Paused even in manual-only mode.
+        coordinator.RestoreAllTemporary(TimeSpan.FromMinutes(15), "test");
+        Assert.Equal(OverallStatus.Paused, coordinator.CurrentDecision.Status);
+        Assert.True(coordinator.GetManualOverrideSnapshot().IsTemporarilyRestored);
+
+        // SetPreset(Full) when NOT paused clears overrides instead of storing Manual(true,true,true).
+        coordinator.ResumeSaving("test");
+        coordinator.SetManualArea(RenderArea.World3D, false, "test");
+        coordinator.SetPreset(RenderPreset.Full, "test");
+        Assert.NotEqual(OverallStatus.Paused, coordinator.CurrentDecision.Status);
+        Assert.Equal(OverallStatus.Starting, coordinator.CurrentDecision.Status);
+        Assert.False(coordinator.GetManualOverrideSnapshot().HasAnyOverride);
+    }
+
+    [Fact]
+    public void RestoreAllTemporary_NullDuration_EntersPausedWhenAutomationOrSavedOff()
+    {
+        var now = T0;
+        var config = new Configuration { Automation = new AutomationSettings { Enabled = true, AfkEnabled = true } };
+        using var hooks = new RenderHookController();
+        var log = new PluginLogBuffer();
+        using var coordinator = new RenderPolicyCoordinator(config, hooks, log, () => { }, () => now);
+        coordinator.MarkLoggedIn(true, now);
+
+        coordinator.RestoreAllTemporary(null, "test");
+        Assert.Equal(OverallStatus.Paused, coordinator.CurrentDecision.Status);
+        Assert.True(coordinator.GetManualOverrideSnapshot().IsTemporarilyRestored);
+    }
+
+    [Fact]
+    public void GetAutomationUiState_ReflectsDisabledAcPausedWaitingActiveAndDeferred()
+    {
+        var now = T0;
+        var config = new Configuration();
+        using var hooks = new RenderHookController();
+        var log = new PluginLogBuffer();
+        using var coordinator = new RenderPolicyCoordinator(config, hooks, log, () => { }, () => now);
+        coordinator.MarkLoggedIn(true, now);
+
+        var disabled = coordinator.GetAutomationUiState(now);
+        Assert.False(disabled.Enabled);
+        Assert.False(disabled.BatteryOnlyAcPaused);
+
+        // Battery-only on AC.
+        coordinator.SetAutomationSettings(new AutomationSettings
+        {
+            Enabled = true,
+            BatteryOnlyAuto = true,
+            BatteryDelaySeconds = 3,
+            BackgroundEnabled = true,
+            AfkEnabled = true,
+            RestoreOnCombat = true,
+        });
+        coordinator.UpdateContext(new ContextSnapshot(IsLoggedIn: true, IsOnBattery: false, IsWindowActive: false, IsAfk: true), now);
+        var acPaused = coordinator.GetAutomationUiState(now);
+        Assert.True(acPaused.Enabled);
+        Assert.True(acPaused.BatteryOnlyAcPaused);
+        Assert.Equal(3, acPaused.BackgroundDelaySeconds);
+
+        // Waiting on battery background debounce.
+        coordinator.UpdateContext(new ContextSnapshot(IsLoggedIn: true, IsOnBattery: true, IsWindowActive: false), now);
+        var waiting = coordinator.GetAutomationUiState(now.AddSeconds(2));
+        Assert.Equal(PolicyReason.Background, waiting.WaitingTrigger);
+        Assert.Equal(2, waiting.WaitElapsedSeconds);
+        Assert.Equal(3, waiting.WaitTargetSeconds);
+
+        // Deferred by zone change when trigger latches during BetweenAreas.
+        coordinator.UpdateContext(new ContextSnapshot(IsLoggedIn: true, IsOnBattery: true, IsWindowActive: false, IsBetweenAreas: true), now.AddSeconds(4));
+        var deferred = coordinator.GetAutomationUiState(now.AddSeconds(4));
+        Assert.True(deferred.DeferredByZoneChange);
+        Assert.Null(deferred.ActiveSaveReason);
+
+        // Active AutoSave after zone transition ends.
+        coordinator.UpdateContext(new ContextSnapshot(IsLoggedIn: true, IsOnBattery: true, IsWindowActive: false, IsBetweenAreas: false), now.AddSeconds(5));
+        var saving = coordinator.GetAutomationUiState(now.AddSeconds(5));
+        Assert.Equal(PolicyReason.Background, saving.ActiveSaveReason);
+        Assert.False(saving.DeferredByZoneChange);
+
+        // Active AutoRestore on combat.
+        coordinator.UpdateContext(new ContextSnapshot(IsLoggedIn: true, IsOnBattery: true, IsWindowActive: false, IsInCombat: true), now.AddSeconds(6));
+        var restoring = coordinator.GetAutomationUiState(now.AddSeconds(6));
+        Assert.Equal(PolicyReason.Combat, restoring.ActiveRestoreReason);
+        Assert.Null(restoring.ActiveSaveReason);
+    }
+
+    [Fact]
+    public void Configuration_UseCustomDarkTheme_DefaultsTrue()
+    {
+        var config = new Configuration();
+        Assert.True(config.UseCustomDarkTheme);
+    }
+
+    [Fact]
     public void LoginLifecycleController_WithCoordinator_FeedsLoginAndLogout()
     {
         var source = new FakeLoginSource { IsLoggedIn = true };

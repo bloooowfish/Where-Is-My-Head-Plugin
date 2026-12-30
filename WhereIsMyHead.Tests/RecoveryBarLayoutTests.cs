@@ -1,10 +1,12 @@
 using System;
 using System.Numerics;
+using WhereIsMyHead.Localization;
 using WhereIsMyHead.Ui;
 using Xunit;
 
 namespace WhereIsMyHead.Tests;
 
+[Collection("Localization")]
 public sealed class RecoveryBarLayoutTests
 {
     [Theory]
@@ -104,6 +106,7 @@ public sealed class RecoveryBarLayoutTests
     [Fact]
     public void BuildGame2DUiNotice_ReflectsHotkeyAndRecoveryBarAvailability()
     {
+        Loc.Apply("en");
         var both = RecoveryBarLayout.BuildGame2DUiNotice(true, RecoveryBarCorner.TopLeft, "F12");
         Assert.Contains("F12", both);
         Assert.Contains("use the Top-left recovery bar", both);
