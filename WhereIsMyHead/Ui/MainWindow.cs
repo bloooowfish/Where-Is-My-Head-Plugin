@@ -357,11 +357,6 @@ internal sealed class MainWindow : Window
                 else
                     this.coordinator.SetPreset(target, "preset bar");
             }
-
-            if (currentPreset == RenderPreset.Custom)
-            {
-                ImGui.TextColored(WimhTheme.ActiveTextFaint, Loc.T("preset.custom"));
-            }
         }
     }
 

@@ -56,7 +56,6 @@ public sealed class Plugin : IDalamudPlugin
     private readonly NvmlPowerProvider nvmlPower;
     private readonly TelemetryCoordinator telemetryCoordinator;
     private readonly PluginIpc pluginIpc;
-    private readonly EffectMeasurer effectMeasurer;
     private readonly EcoFpsLimiter ecoFpsLimiter;
     private readonly DtrVramEntry dtr;
     private readonly HotkeyController hotkeys;
@@ -71,9 +70,6 @@ public sealed class Plugin : IDalamudPlugin
     private readonly Action coordinatorStateHandler;
 
     private AutoTrimState autoTrimState;
-    private EffectMeasureTickOutput? lastEffectTick;
-    private RenderPolicy? lastEffectRequestedPolicy;
-    private ManualOverrideSnapshot? preMeasureManual;
     private DateTime lastChillFramesCheckUtc = DateTime.MinValue;
     private bool chillFramesLoaded;
     private DateTime lastDrawErrorLogUtc = DateTime.MinValue;
@@ -131,7 +127,6 @@ public sealed class Plugin : IDalamudPlugin
             this.configuration,
             () => this.powerTelemetry.Snapshot.OnBattery);
         this.pluginIpc = new PluginIpc(PluginInterface, this.coordinator, this.logBuffer);
-        this.effectMeasurer = new EffectMeasurer();
         this.ecoFpsLimiter = new EcoFpsLimiter();
 
         this.confirmationState = new Game2DConfirmationState();
@@ -171,12 +166,8 @@ public sealed class Plugin : IDalamudPlugin
             this.hotkeys,
             this.telemetry,
             this.telemetryCoordinator,
-            this.effectMeasurer,
             this.dtr,
             this.logBuffer,
-            this.StartEffectMeasurement,
-            this.CancelEffectMeasurement,
-            () => this.lastEffectTick,
             () => GameFpsAdvisor.ReadFromGameConfig(GameConfig, PluginInterface.InstalledPlugins),
             enabled => this.nvmlPower.SetEnabled(enabled));
 
@@ -297,9 +288,6 @@ public sealed class Plugin : IDalamudPlugin
         this.hotkeys.Update();
         this.confirmationWindow.Tick(now);
 
-        if (this.effectMeasurer.IsRunning)
-            this.TickEffectMeasurer(now);
-
         if (this.timerCheckWatch.Elapsed >= TimeSpan.FromSeconds(1))
         {
             this.timerCheckWatch.Restart();
@@ -346,103 +334,6 @@ public sealed class Plugin : IDalamudPlugin
                 targetFps: this.configuration.EcoFpsLimit,
                 allowWithChillFrames: false);
         }
-    }
-
-    private void StartEffectMeasurement()
-    {
-        var now = DateTime.UtcNow;
-        var previous = this.coordinator.CurrentDecision.EffectivePolicy;
-        this.preMeasureManual = this.coordinator.GetManualOverrideSnapshot();
-        var output = this.effectMeasurer.Start(previous, now);
-        this.lastEffectTick = output;
-        this.lastEffectRequestedPolicy = null;
-        if (output.RequestedPolicy is { } requested)
-            this.ApplyMeasurementPolicy(requested);
-        this.logBuffer.Push("[GPU] Started effect measurement (10s ON / 5s settle / 10s OFF).");
-    }
-
-    private void CancelEffectMeasurement()
-    {
-        var now = DateTime.UtcNow;
-        var output = this.effectMeasurer.Cancel("Cancelled by user.", now);
-        this.lastEffectTick = output;
-        this.RestorePreMeasurementOverrides(now);
-        this.lastEffectRequestedPolicy = null;
-        this.logBuffer.Push("[GPU] Effect measurement cancelled; previous overrides restored.");
-    }
-
-    private void TickEffectMeasurer(DateTime now)
-    {
-        var snap = this.telemetryCoordinator.Snapshot;
-        var ctx = this.coordinator.CurrentContext;
-        var dutyPopActive = ctx.DutyPopUtc is { } pop && now - pop < PolicyResolver.DutyPopSafetyWindow;
-
-        var output = this.effectMeasurer.Tick(
-            now,
-            snap.GpuAvailable ? snap.GpuPercent : null,
-            snap.FpsAvailable ? snap.Fps : 0.0,
-            snap.VramAvailable ? snap.VramMb : null,
-            ClientState.IsLoggedIn,
-            Condition[ConditionFlag.InCombat],
-            dutyPopActive);
-
-        this.lastEffectTick = output;
-        if (output.Phase is EffectMeasurePhase.Completed or EffectMeasurePhase.Cancelled)
-        {
-            this.RestorePreMeasurementOverrides(now);
-            this.lastEffectRequestedPolicy = null;
-            this.logBuffer.Push(output.Phase == EffectMeasurePhase.Completed
-                ? "[GPU] Effect measurement completed; previous overrides restored."
-                : $"[GPU] {output.StatusText}");
-            return;
-        }
-
-        if (output.RequestedPolicy is { } requested)
-            this.ApplyMeasurementPolicy(requested);
-    }
-
-    private void RestorePreMeasurementOverrides(DateTime now)
-    {
-        var captured = this.preMeasureManual;
-        this.preMeasureManual = null;
-        if (captured is not { } saved || !ClientState.IsLoggedIn)
-            return;
-
-        foreach (var area in new[] { RenderArea.Game2DUi, RenderArea.WorldSpaceUi, RenderArea.World3D })
-        {
-            if (saved.Get(area) is { } value)
-                this.coordinator.SetManualArea(area, value, "measure");
-            else
-                this.coordinator.ClearManualOverride(area, "measure");
-        }
-
-        if (saved.IsTemporarilyRestored)
-        {
-            if (saved.RestoreExpiresUtc is { } expires)
-            {
-                if (expires > now)
-                    this.coordinator.RestoreAllTemporary(expires - now, "measure");
-            }
-            else
-            {
-                this.coordinator.RestoreAllTemporary(null, "measure");
-            }
-        }
-    }
-
-    private void ApplyMeasurementPolicy(RenderPolicy policy)
-    {
-        if (this.lastEffectRequestedPolicy == policy)
-            return;
-
-        this.lastEffectRequestedPolicy = policy;
-        var current = this.coordinator.CurrentDecision.EffectivePolicy;
-        if (current.Game2DUiEnabled != policy.Game2DUiEnabled)
-            this.coordinator.SetManualArea(RenderArea.Game2DUi, policy.Game2DUiEnabled, "measure");
-        if (current.WorldSpaceUiEnabled != policy.WorldSpaceUiEnabled)
-            this.coordinator.SetManualArea(RenderArea.WorldSpaceUi, policy.WorldSpaceUiEnabled, "measure");
-        if (current.World3DEnabled != policy.World3DEnabled)
-            this.coordinator.SetManualArea(RenderArea.World3D, policy.World3DEnabled, "measure");
     }
 
     private void OnCfPop(Lumina.Excel.Sheets.ContentFinderCondition duty)

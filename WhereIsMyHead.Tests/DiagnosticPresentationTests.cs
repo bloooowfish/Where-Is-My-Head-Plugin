@@ -225,46 +225,6 @@ public sealed class DiagnosticPresentationTests
     }
 
     [Fact]
-    public void FormatMeasurePhase_IncludesRemainingSeconds()
-    {
-        Loc.Apply("ko");
-        try
-        {
-            var tick = new EffectMeasureTickOutput(
-                EffectMeasurePhase.SamplingOn,
-                RenderPolicy.AllEnabled,
-                PhaseElapsedSeconds: 3.2,
-                PhaseDurationSeconds: 10.0,
-                Progress: 0.32,
-                Result: null,
-                StatusText: "Measuring baseline...");
-            Assert.Contains("7", DiagnosticPresentation.FormatMeasurePhase(in tick));
-        }
-        finally
-        {
-            Loc.Apply("en");
-        }
-    }
-
-    [Fact]
-    public void LocalizeAbortReason_MapsKnownStringsInKorean()
-    {
-        Loc.Apply("ko");
-        try
-        {
-            Assert.Contains("취소", DiagnosticPresentation.LocalizeAbortReason("Cancelled by user."));
-            Assert.Contains("로그아웃", DiagnosticPresentation.LocalizeAbortReason("Aborted: logged out."));
-            Assert.Contains("임무", DiagnosticPresentation.LocalizeAbortReason("Aborted: duty ready."));
-            Assert.Contains("전투", DiagnosticPresentation.LocalizeAbortReason("Aborted: entered combat."));
-            Assert.Equal("Custom reason", DiagnosticPresentation.LocalizeAbortReason("Custom reason"));
-        }
-        finally
-        {
-            Loc.Apply("en");
-        }
-    }
-
-    [Fact]
     public void LocalizePowerText_MapsSystemAndNvmlFormatsInKorean()
     {
         Loc.Apply("ko");

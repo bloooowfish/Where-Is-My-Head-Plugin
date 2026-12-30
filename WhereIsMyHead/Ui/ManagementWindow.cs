@@ -47,12 +47,8 @@ internal sealed class ManagementWindow : Window
     private readonly HotkeyController hotkeys;
     private readonly GpuTelemetryService telemetry;
     private readonly TelemetryCoordinator telemetryCoordinator;
-    private readonly EffectMeasurer effectMeasurer;
     private readonly DtrVramEntry dtr;
     private readonly PluginLogBuffer logBuffer;
-    private readonly Action startEffectMeasurement;
-    private readonly Action cancelEffectMeasurement;
-    private readonly Func<EffectMeasureTickOutput?> getLastEffectTick;
     private readonly Func<GameFpsAdvice> readFpsAdvice;
     private readonly Action<bool> setNvmlEnabled;
 
@@ -82,12 +78,8 @@ internal sealed class ManagementWindow : Window
         HotkeyController hotkeys,
         GpuTelemetryService telemetry,
         TelemetryCoordinator telemetryCoordinator,
-        EffectMeasurer effectMeasurer,
         DtrVramEntry dtr,
         PluginLogBuffer logBuffer,
-        Action startEffectMeasurement,
-        Action cancelEffectMeasurement,
-        Func<EffectMeasureTickOutput?> getLastEffectTick,
         Func<GameFpsAdvice> readFpsAdvice,
         Action<bool> setNvmlEnabled)
         : base(UiText.ManagementWindowTitle)
@@ -99,12 +91,8 @@ internal sealed class ManagementWindow : Window
         this.hotkeys = hotkeys;
         this.telemetry = telemetry;
         this.telemetryCoordinator = telemetryCoordinator;
-        this.effectMeasurer = effectMeasurer;
         this.dtr = dtr;
         this.logBuffer = logBuffer;
-        this.startEffectMeasurement = startEffectMeasurement;
-        this.cancelEffectMeasurement = cancelEffectMeasurement;
-        this.getLastEffectTick = getLastEffectTick;
         this.readFpsAdvice = readFpsAdvice;
         this.setNvmlEnabled = setNvmlEnabled;
 
@@ -941,59 +929,6 @@ internal sealed class ManagementWindow : Window
             }
             ImGui.SameLine();
             WimhWidgets.DrawHelp(UiText.TrimHelp);
-
-            WimhTheme.SubtleDivider();
-            this.DrawMeasureEffectSection();
-        }
-    }
-
-    private void DrawMeasureEffectSection()
-    {
-        ImGui.TextColored(WimhTheme.ActiveTextStrong, Loc.T("diag.measure_title"));
-        WimhWidgets.DrawHelp(Loc.T("diag.measure_help"));
-
-        var isRunning = this.effectMeasurer.IsRunning;
-        if (!isRunning)
-        {
-            if (WimhWidgets.PrimaryButton(Loc.T("diag.measure_start")))
-                this.startEffectMeasurement();
-        }
-        else
-        {
-            var tick = this.getLastEffectTick();
-            var progress = tick is { } t ? (float)Math.Clamp(t.Progress, 0.0, 1.0) : 0f;
-            var status = tick is { } t2 ? DiagnosticPresentation.FormatMeasurePhase(in t2) : Loc.T("measure.phase_ready");
-            ImGui.TextColored(WimhTheme.Info, status);
-            WimhWidgets.ThinProgressBar(progress, 6f, WimhTheme.Info);
-            WimhWidgets.VerticalSpace(2f);
-            if (WimhWidgets.SecondaryButton(Loc.T("common.cancel")))
-                this.cancelEffectMeasurement();
-        }
-
-        if (this.effectMeasurer.LastResult is { } result)
-        {
-            WimhWidgets.VerticalSpace(4f);
-            if (!string.IsNullOrWhiteSpace(result.AbortReason))
-            {
-                WimhWidgets.DrawWrapped(WimhTheme.Warning, DiagnosticPresentation.LocalizeAbortReason(result.AbortReason));
-            }
-            else
-            {
-                var onGpu = GpuMetricsMath.FormatGpuPercent(result.OnGpuMedian);
-                var offGpu = GpuMetricsMath.FormatGpuPercent(result.OffGpuMedian);
-                var onFps = result.OnFpsMedian > 0 ? GpuMetricsMath.FormatFps(result.OnFpsMedian) : "-- FPS";
-                var offFps = result.OffFpsMedian > 0 ? GpuMetricsMath.FormatFps(result.OffFpsMedian) : "-- FPS";
-                var onVram = GpuMetricsMath.FormatVramShort(result.OnVramMedianMb.HasValue, result.OnVramMedianMb ?? 0);
-                var offVram = GpuMetricsMath.FormatVramShort(result.OffVramMedianMb.HasValue, result.OffVramMedianMb ?? 0);
-                var delta = GpuMetricsMath.ComputeVramDeltaMb(result.OnVramMedianMb, result.OffVramMedianMb);
-                var deltaText = delta is { } d ? $"{(d >= 0 ? "+" : "")}{d:N0} MB" : "--";
-
-                ImGui.BulletText(Loc.Tf("diag.measure_result_gpu", onGpu, offGpu));
-                ImGui.BulletText(Loc.Tf("diag.measure_result_fps", onFps, offFps));
-                ImGui.BulletText(Loc.Tf("diag.measure_result_vram", onVram, offVram, deltaText));
-                ImGui.TextColored(WimhTheme.ActiveTextMuted, Loc.Tf("diag.measure_samples", result.OnSamples, result.OffSamples));
-                WimhWidgets.DrawHelp(Loc.T("diag.measure_note"));
-            }
         }
     }
 

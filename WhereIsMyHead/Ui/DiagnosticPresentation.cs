@@ -310,30 +310,6 @@ internal static partial class DiagnosticPresentation
         return list;
     }
 
-    public static string FormatMeasurePhase(in EffectMeasureTickOutput tick)
-    {
-        var secs = (int)Math.Ceiling(Math.Max(0.0, tick.RemainingSeconds));
-        return tick.Phase switch
-        {
-            EffectMeasurePhase.SamplingOn => Loc.Tf("measure.phase_on", secs),
-            EffectMeasurePhase.Settling => Loc.Tf("measure.phase_settle", secs),
-            EffectMeasurePhase.SamplingOff => Loc.Tf("measure.phase_off", secs),
-            EffectMeasurePhase.Completed => Loc.T("measure.phase_done"),
-            EffectMeasurePhase.Cancelled => Loc.T("measure.phase_cancelled"),
-            _ => Loc.T("measure.phase_ready"),
-        };
-    }
-
-    public static string LocalizeAbortReason(string reason) => reason switch
-    {
-        "Cancelled by user." => Loc.T("measure.abort_user"),
-        "Aborted: logged out." => Loc.T("measure.abort_logout"),
-        "Aborted: duty ready." => Loc.T("measure.abort_duty_pop"),
-        "Aborted: entered combat." => Loc.T("measure.abort_combat"),
-        "Measurement cancelled." => Loc.T("measure.abort_generic"),
-        _ => reason,
-    };
-
     public static string LocalizePowerText(string rawPowerText)
     {
         var sys = SystemPowerRegex().Match(rawPowerText);
