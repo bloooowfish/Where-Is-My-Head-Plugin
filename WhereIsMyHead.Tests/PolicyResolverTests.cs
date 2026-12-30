@@ -388,4 +388,51 @@ public sealed class PolicyResolverTests
             Assert.Equal(PolicyReason.DutyPop, a.Reason);
         });
     }
+
+    [Fact]
+    public void AutoSave_BatteryOnlyMode_AcVsBatteryTransitionsAndShorterDelay()
+    {
+        var rules = new AutomationSettings
+        {
+            Enabled = true,
+            BatteryOnlyAuto = true,
+            BatteryDelaySeconds = 3,
+            BackgroundEnabled = true,
+            BackgroundDelaySeconds = 10,
+            AfkEnabled = true,
+        };
+
+        // AC power: blocked even if inactive + AFK.
+        var acCtx = new ContextSnapshot(IsLoggedIn: true, IsOnBattery: false, IsWindowActive: false, IsAfk: true);
+        var (acDecision, acState, acSummary) = PolicyResolver.Resolve(
+            RenderPolicy.AllEnabled, new(), rules, in acCtx, AutomationState.Empty, T0);
+        Assert.Equal(RenderPolicy.AllEnabled, acDecision.EffectivePolicy);
+        Assert.Null(acState.BackgroundSinceUtc);
+        Assert.Contains("AC power", acSummary);
+
+        // Switch to battery while inactive: uses BatteryDelaySeconds (3s), not BackgroundDelaySeconds (10s).
+        var batCtx = new ContextSnapshot(IsLoggedIn: true, IsOnBattery: true, IsWindowActive: false);
+        var (waitDecision, waitState, waitSummary) = PolicyResolver.Resolve(
+            RenderPolicy.AllEnabled, new(), rules, in batCtx, in acState, T0.AddSeconds(1));
+        Assert.True(waitDecision.World3D.Enabled);
+        Assert.Contains("battery background", waitSummary);
+        Assert.Contains("3s", waitSummary);
+
+        var (stillWait, waitState2, _) = PolicyResolver.Resolve(
+            RenderPolicy.AllEnabled, new(), rules, in batCtx, in waitState, T0.AddSeconds(3));
+        Assert.True(stillWait.World3D.Enabled);
+
+        var (savingDecision, savingState, _) = PolicyResolver.Resolve(
+            RenderPolicy.AllEnabled, new(), rules, in batCtx, in waitState2, T0.AddSeconds(4));
+        Assert.False(savingDecision.World3D.Enabled);
+        Assert.Equal(PolicySource.AutoSave, savingDecision.World3D.Source);
+        Assert.Equal(PolicyReason.Background, savingDecision.World3D.Reason);
+
+        // Unplug -> plug back into AC: restores immediately and resets debounce state.
+        var (backOnAc, backOnAcState, backOnAcSummary) = PolicyResolver.Resolve(
+            RenderPolicy.AllEnabled, new(), rules, in acCtx, in savingState, T0.AddSeconds(5));
+        Assert.True(backOnAc.World3D.Enabled);
+        Assert.Null(backOnAcState.BackgroundSinceUtc);
+        Assert.Contains("AC power", backOnAcSummary);
+    }
 }

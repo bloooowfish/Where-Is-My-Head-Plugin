@@ -473,6 +473,32 @@ internal sealed class MainWindow : Window
                 ? UiText.BudgetHelp
                 : Loc.Tf("main.vram_tooltip_unavail", snap.VramStatus));
         }
+
+        var hasSystemPower = !string.IsNullOrEmpty(snap.SystemPowerText);
+        var hasBoardPower = !string.IsNullOrEmpty(snap.GpuBoardPowerText);
+        if (hasSystemPower || hasBoardPower)
+        {
+            if (hasSystemPower)
+            {
+                ImGui.TextColored(ImGuiColors.DalamudGrey2, snap.SystemPowerText!);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip(Loc.T("main.power_system_tooltip"));
+            }
+
+            if (hasBoardPower)
+            {
+                if (hasSystemPower)
+                {
+                    ImGui.SameLine();
+                    ImGui.TextColored(ImGuiColors.DalamudGrey, "·");
+                    ImGui.SameLine();
+                }
+
+                ImGui.TextColored(ImGuiColors.DalamudGrey2, snap.GpuBoardPowerText!);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip(Loc.T("main.power_nvml_tooltip"));
+            }
+        }
     }
 
     private void DrawActionBar(PolicyDecision decision)

@@ -37,6 +37,7 @@ internal sealed class RecoveryBar
     private readonly HotkeyController hotkeys;
     private readonly Action toggleMainWindow;
     private readonly Func<bool> isLoggedIn;
+    private readonly Func<string?>? statusSuffixProvider;
     private string? alertText;
     private DateTime? alertExpiresUtc;
     private bool hoveredLastFrame;
@@ -47,13 +48,15 @@ internal sealed class RecoveryBar
         RenderPolicyCoordinator coordinator,
         HotkeyController hotkeys,
         Action toggleMainWindow,
-        Func<bool> isLoggedIn)
+        Func<bool> isLoggedIn,
+        Func<string?>? statusSuffixProvider = null)
     {
         this.configuration = configuration;
         this.coordinator = coordinator;
         this.hotkeys = hotkeys;
         this.toggleMainWindow = toggleMainWindow;
         this.isLoggedIn = isLoggedIn;
+        this.statusSuffixProvider = statusSuffixProvider;
     }
 
     public void ShowAlert(string text, TimeSpan duration)
@@ -154,7 +157,9 @@ internal sealed class RecoveryBar
                     var elapsed = this.coordinator.SavingStartedUtc is { } started
                         ? now - started
                         : (TimeSpan?)null;
-                    ImGui.TextUnformatted(RecoveryBarLayout.BuildIdleLabel(elapsed));
+                    var idleLabel = RecoveryBarLayout.BuildIdleLabel(elapsed);
+                    var suffix = this.statusSuffixProvider?.Invoke();
+                    ImGui.TextUnformatted(string.IsNullOrEmpty(suffix) ? idleLabel : $"{idleLabel} · {suffix}");
                 }
             }
             else

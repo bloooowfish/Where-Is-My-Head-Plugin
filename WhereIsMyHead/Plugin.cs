@@ -52,7 +52,10 @@ public sealed class Plugin : IDalamudPlugin
     private readonly Game2DConfirmationState confirmationState;
     private readonly GpuTelemetryService telemetry;
     private readonly GpuEngineMonitor gpuEngineMonitor;
+    private readonly PowerTelemetryService powerTelemetry;
+    private readonly NvmlPowerProvider nvmlPower;
     private readonly TelemetryCoordinator telemetryCoordinator;
+    private readonly PluginIpc pluginIpc;
     private readonly EffectMeasurer effectMeasurer;
     private readonly EcoFpsLimiter ecoFpsLimiter;
     private readonly DtrVramEntry dtr;
@@ -60,12 +63,14 @@ public sealed class Plugin : IDalamudPlugin
     private readonly WindowSystem windowSystem;
     private readonly MainWindow mainWindow;
     private readonly ManagementWindow managementWindow;
+    private readonly StandbyOverlay standbyOverlay;
     private readonly RecoveryBar recoveryBar;
     private readonly Game2DConfirmationWindow confirmationWindow;
     private readonly LoginLifecycleController loginLifecycle;
     private readonly Stopwatch timerCheckWatch = Stopwatch.StartNew();
     private readonly Action coordinatorStateHandler;
 
+    private AutoTrimState autoTrimState;
     private EffectMeasureTickOutput? lastEffectTick;
     private RenderPolicy? lastEffectRequestedPolicy;
     private ManualOverrideSnapshot? preMeasureManual;
@@ -107,21 +112,29 @@ public sealed class Plugin : IDalamudPlugin
         this.renderHooks = new RenderHookController(this.logBuffer);
 
         this.coordinator = new RenderPolicyCoordinator(this.configuration, this.renderHooks, this.logBuffer);
+        this.telemetry = new GpuTelemetryService(this.lifetimeCts.Token, this.logBuffer);
+        this.gpuEngineMonitor = new GpuEngineMonitor(this.lifetimeCts.Token, activity: this.logBuffer);
+        this.powerTelemetry = new PowerTelemetryService(this.lifetimeCts.Token, activity: this.logBuffer);
+        this.nvmlPower = new NvmlPowerProvider(this.lifetimeCts.Token, activity: this.logBuffer);
+        this.telemetryCoordinator = new TelemetryCoordinator(
+            this.telemetry,
+            this.gpuEngineMonitor,
+            fpsTracker: null,
+            powerService: this.powerTelemetry,
+            nvmlProvider: this.nvmlPower);
         this.contextCollector = new ContextCollector(
             ClientState,
             Condition,
             PlayerState,
             DutyState,
             this.coordinator,
-            this.configuration);
-        this.confirmationState = new Game2DConfirmationState();
-
-        this.telemetry = new GpuTelemetryService(this.lifetimeCts.Token, this.logBuffer);
-        this.gpuEngineMonitor = new GpuEngineMonitor(this.lifetimeCts.Token, activity: this.logBuffer);
-        this.telemetryCoordinator = new TelemetryCoordinator(this.telemetry, this.gpuEngineMonitor);
+            this.configuration,
+            () => this.powerTelemetry.Snapshot.OnBattery);
+        this.pluginIpc = new PluginIpc(PluginInterface, this.coordinator, this.logBuffer);
         this.effectMeasurer = new EffectMeasurer();
         this.ecoFpsLimiter = new EcoFpsLimiter();
 
+        this.confirmationState = new Game2DConfirmationState();
         this.windowSystem = new WindowSystem("WhereIsMyHead");
         this.managementWindow = null!;
         this.mainWindow = null!;
@@ -164,17 +177,24 @@ public sealed class Plugin : IDalamudPlugin
             this.StartEffectMeasurement,
             this.CancelEffectMeasurement,
             () => this.lastEffectTick,
-            () => GameFpsAdvisor.ReadFromGameConfig(GameConfig, PluginInterface.InstalledPlugins));
+            () => GameFpsAdvisor.ReadFromGameConfig(GameConfig, PluginInterface.InstalledPlugins),
+            enabled => this.nvmlPower.SetEnabled(enabled));
 
         this.windowSystem.AddWindow(this.mainWindow);
         this.windowSystem.AddWindow(this.managementWindow);
 
+        this.standbyOverlay = new StandbyOverlay(
+            this.configuration,
+            this.coordinator,
+            this.hotkeys,
+            () => ClientState.IsLoggedIn);
         this.recoveryBar = new RecoveryBar(
             this.configuration,
             this.coordinator,
             this.hotkeys,
             this.mainWindow.Toggle,
-            () => ClientState.IsLoggedIn);
+            () => ClientState.IsLoggedIn,
+            () => StandbyOverlayLayout.BuildStatusLine(Condition[ConditionFlag.InDutyQueue], PartyList.Length));
         this.confirmationWindow = new Game2DConfirmationWindow(
             this.configuration,
             this.coordinator,
@@ -206,6 +226,8 @@ public sealed class Plugin : IDalamudPlugin
         uiBuilder.HideUi += this.hotkeys.ResetInput;
 
         this.gpuEngineMonitor.Start();
+        this.powerTelemetry.Start();
+        this.nvmlPower.SetEnabled(this.configuration.EnableNvmlPower);
         this.logBuffer.Push("Plugin loaded.");
         _ = this.InitializeAsync();
     }
@@ -229,11 +251,15 @@ public sealed class Plugin : IDalamudPlugin
         this.coordinator.StateChanged -= this.coordinatorStateHandler;
 
         this.windowSystem.RemoveAllWindows();
+        this.pluginIpc.Dispose();
+        this.standbyOverlay.Dispose();
         this.contextCollector.Dispose();
         this.loginLifecycle.Dispose();
         this.dtr.Dispose();
         this.coordinator.Dispose();
         this.telemetryCoordinator.Dispose();
+        this.nvmlPower.Dispose();
+        this.powerTelemetry.Dispose();
         this.gpuEngineMonitor.Dispose();
         this.telemetry.Dispose();
         this.renderHooks.SetPolicy(RenderPolicy.AllEnabled);
@@ -278,6 +304,19 @@ public sealed class Plugin : IDalamudPlugin
         {
             this.timerCheckWatch.Restart();
             this.coordinator.TickExpiries(now);
+
+            var (shouldTrim, nextAutoTrim) = AutoTrimPolicy.Evaluate(
+                this.autoTrimState,
+                this.configuration.AutoTrimOnMinimize,
+                this.contextCollector.LastSnapshot.IsWindowMinimized,
+                !this.coordinator.CurrentDecision.World3D.Enabled,
+                now);
+            this.autoTrimState = nextAutoTrim;
+            if (shouldTrim)
+            {
+                this.telemetry.RequestTrim(out var trimMsg);
+                this.logBuffer.Push($"[GPU] Auto-trim: {trimMsg}");
+            }
         }
 
         var decision = this.coordinator.CurrentDecision;
@@ -437,6 +476,15 @@ public sealed class Plugin : IDalamudPlugin
     {
         if (this.disposed)
             return;
+
+        try
+        {
+            this.standbyOverlay.Draw();
+        }
+        catch (Exception ex)
+        {
+            this.LogDrawError("StandbyOverlay", ex);
+        }
 
         try
         {

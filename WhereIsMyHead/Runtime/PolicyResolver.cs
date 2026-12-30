@@ -142,7 +142,7 @@ internal static class PolicyResolver
             return (null, string.Empty, AutomationState.Empty, rules.Enabled ? "logged out" : "automation off");
 
         if (rules.BatteryOnlyAuto && !context.IsOnBattery)
-            return (null, string.Empty, AutomationState.Empty, "on AC power, no trigger active");
+            return (null, string.Empty, AutomationState.Empty, "on AC power (battery-only mode)");
 
         // Update background debounce timer.
         DateTime? bgSince = null;
@@ -158,7 +158,11 @@ internal static class PolicyResolver
             if (elapsed >= TimeSpan.FromSeconds(bgDelay))
                 bgLatched = true;
             else
-                bgWaitingHint = $"Waiting: {(context.IsWindowMinimized ? "minimized" : "background")} {(int)Math.Max(0, elapsed.TotalSeconds)}s / {bgDelay}s, no restore trigger active";
+            {
+                var modeLabel = context.IsWindowMinimized ? "minimized" : "background";
+                var prefix = rules.BatteryOnlyAuto ? $"battery {modeLabel}" : modeLabel;
+                bgWaitingHint = $"Waiting: {prefix} {(int)Math.Max(0, elapsed.TotalSeconds)}s / {bgDelay}s, no restore trigger active";
+            }
         }
 
         // Update crafting debounce timer.

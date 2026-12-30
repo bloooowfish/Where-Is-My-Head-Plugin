@@ -21,7 +21,10 @@ internal readonly record struct TelemetrySnapshot(
     DateTime CapturedAtUtc,
     string PrimaryText,
     string SecondaryText,
-    string DtrCompactText)
+    string DtrCompactText,
+    bool OnBattery = false,
+    string? SystemPowerText = null,
+    string? GpuBoardPowerText = null)
 {
     public static TelemetrySnapshot Empty { get; } = new(
         GpuAvailable: false,
@@ -38,14 +41,19 @@ internal readonly record struct TelemetrySnapshot(
         CapturedAtUtc: DateTime.MinValue,
         PrimaryText: "GPU --   -- FPS",
         SecondaryText: "VRAM --",
-        DtrCompactText: "GPU --");
+        DtrCompactText: "GPU --",
+        OnBattery: false,
+        SystemPowerText: null,
+        GpuBoardPowerText: null);
 
     public static TelemetrySnapshot Build(
         GpuEngineSnapshot gpu,
         FpsSnapshot fps,
         GpuTelemetrySnapshot vram,
         DateTime? savingStartedUtc,
-        DateTime capturedAtUtc)
+        DateTime capturedAtUtc,
+        PowerSnapshot? power = null,
+        NvmlPowerSnapshot? nvml = null)
     {
         var gpuText = gpu.Available ? GpuMetricsMath.FormatGpuPercent(gpu.UtilizationPercent) : "GPU --";
         var fpsText = fps.Available ? GpuMetricsMath.FormatFps(fps.Fps) : "-- FPS";
@@ -54,6 +62,14 @@ internal readonly record struct TelemetrySnapshot(
         var dtrCompact = gpu.Available
             ? gpuText
             : (vram.Available ? $"VRAM {GpuMetricsMath.FormatVramShort(true, vram.VramMb)}" : "GPU --");
+
+        var onBattery = power is { Available: true, OnBattery: true };
+        var systemPowerText = power is { Available: true, OnBattery: true } p
+            ? PowerTelemetryMath.FormatSystemPower(p.SystemDischargeWatts)
+            : null;
+        var gpuBoardPowerText = nvml is { Enabled: true, Available: true } n
+            ? NvmlPowerMath.FormatBoardPower(n.BoardPowerWatts, n.TemperatureCelsius)
+            : null;
 
         return new TelemetrySnapshot(
             GpuAvailable: gpu.Available,
@@ -70,6 +86,9 @@ internal readonly record struct TelemetrySnapshot(
             CapturedAtUtc: capturedAtUtc,
             PrimaryText: primary,
             SecondaryText: secondary,
-            DtrCompactText: dtrCompact);
+            DtrCompactText: dtrCompact,
+            OnBattery: onBattery,
+            SystemPowerText: systemPowerText,
+            GpuBoardPowerText: gpuBoardPowerText);
     }
 }

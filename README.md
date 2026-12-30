@@ -1,57 +1,91 @@
 # Where Is My Head
 
-게임 렌더링 일부를 정책 기반으로 차단해 그래픽카드 자원 사용을 줄이는 PoC Dalamud Plugin.
+게임 렌더링 일부를 정책 기반으로 제어해 GPU 자원 사용을 줄이는 Dalamud 플러그인입니다.
 
 [Where-Is-My-Head](https://github.com/bloooowfish/Where-Is-My-Head)의 Dalamud Plugin 버전입니다.
 
-## 기능
+## 주요 기능
 
-- Game 2D UI / World-space UI / 3D world ON/OFF 정책 전환
-- Dalamud UI를 유지한 상태의 내부 렌더 hook 제어
-- VRAM current / budget 표시
-- `/wimh` 명령어와 3D world 토글·전부 복구 단축키
+- **2창 UI (`WindowSystem`)**:
+  - **메인 컨트롤 창**: 현재 상태 배지(`Full`/`Starting`/`Saving`/`Paused`/`Attention`), 3D 워밍업 진행률(120회 호출), 처음 설정 온보딩 카드, 프리셋 바(`Full`, `3D off`, `UI only`, `Blackout`, `Save default`), 실제 적용 기준 3개 레이어 토글 및 출처 태그, 자동 절약 마스터 스위치, 실시간 성능 요약(`GPU %`, `FPS`, `VRAM`, 선택형 전력), 임시 `[ Restore all ]` / `[ Resume saving ]` 및 `[ Pause ▾ ]`.
+  - **설정 및 진단 창**: `Settings`(`General`, `Automation`, `Shortcuts`, `Recovery`, `View`) 및 `Diagnostics`(`Hooks`, `Policy trace`, `Activity log`, `Developer`), Markdown 진단 리포트 원클릭 복사(`Copy report`).
+- **4계층 정책 우선순위** (`Safety > Manual > AutoRestore > AutoSave > Saved`):
+  - **Safety**: 로그아웃, 훅 격리, 임무 입장 준비(DutyPop 60초), 외부 IPC 복구 임대 시 강제 ON(수동 OFF보다 우선).
+  - **Manual**: 세션 전용 수동 오버라이드 및 임시 복구(`Restore all` / 일시정지). 저장된 기본값을 덮어쓰지 않습니다.
+  - **AutoRestore**: 전투, 임무, 컷신, GPose, 초상화 편집 중 자동 ON(수동 OFF는 존중).
+  - **AutoSave**: 창 비활성(최소화 전용 옵션 포함), AFK, 입력 대기(읽기 전용 `InputTimerModule`), 제작, 배터리 전용 모드. **Game 2D UI는 절대 자동으로 끄지 않습니다.** 지역 이동(`BetweenAreas`) 중에는 새로운 OFF 전환을 미룹니다.
+  - **멀티 클라이언트 안전**: `Dispose()`에서 `configuration.Save()`를 호출하지 않아 여러 클라이언트를 종료해도 다른 클라이언트의 설정을 덮어쓰지 않습니다.
+- **복구 안전장치**:
+  - Game 2D UI를 처음 끌 때 **15초 자동 복귀 확인 모달**을 띄웁니다.
+  - Game 2D UI가 꺼진 동안 모서리 **플로팅 복구 바**가 표시되며, 복구 단축키가 없으면 강제로 표시됩니다. 임무 준비 알림과 파티/대기열 상태도 확인할 수 있습니다.
+  - 선택형 **블랙아웃 대기 화면**(기본 OFF, 클릭 통과, ±12px OLED 번인 방지 이동)을 제공하며 복구 바/창 아래에 그려집니다.
+  - 억제 또는 확인 모달 활성 시 `DisableCutsceneUiHide` / `DisableUserUiHide`를 자동으로 켜 Dalamud UI와 복구 경로를 유지합니다.
+- **정직한 텔레메트리 및 절약 효과 측정**:
+  - **GPU 3D %**: 백그라운드 스레드에서 현재 프로세스 PID의 `3D` 엔진 PDH 카운터만 수집(실패 시 `--` 표시).
+  - **FPS / VRAM**: 1초 평균 FPS 및 DXGI 프로세스 VRAM 사용량/예산.
+  - **효과 측정 (`Measure effect`)**: 10초 기준선(3D ON) → 5초 안정화 → 10초 절약(3D OFF)을 측정해 중앙값을 비교하고 이전 정책/오버라이드를 정확히 복원합니다(로그아웃·전투·임무 준비 시 자동 중단). 전기요금 환산은 하지 않습니다.
+  - **선택형 전력 / 메모리 (기본 OFF)**: 시스템 전체 배터리 방전 전력(`GetSystemPowerStatus` + `CallNtPowerInformation`), NVIDIA 전용 동적 `nvml.dll` 보드 전력/온도(다른 앱 포함), 최소화+3D OFF 60초 연속 유지 시 1회성 자동 DXGI Trim.
+- **인게임 FPS 안내 및 선택형 Eco FPS 제한기**:
+  - `IGameConfig`를 읽기 전용으로 확인해 비활성/AFK FPS 제한 설정을 안내하고, `ChillFrames` 로드 시 자동으로 양보합니다.
+- **자동 언어 연동**:
+  - Dalamud `UiLanguage` 및 `LanguageChanged`에 따라 한국어(`ko`) / 영어(`en`)가 자동 적용됩니다(별도 수동 언어 옵션 없음).
 
-## 명령어
+## 명령어 (`/wimh`)
+
+대소문자를 구분하지 않으므로 인게임 매크로에서 그대로 사용할 수 있습니다.
 
 | 명령어 | 동작 |
 | --- | --- |
-| `/wimh` | 창 열기/닫기 |
-| `/wimh 3d [on\|off\|toggle]` | 3D world 전환. 생략하면 toggle. 별칭 `world` |
-| `/wimh 2d [on\|off\|toggle]` | Game 2D UI 전환. 별칭 `ui` |
-| `/wimh worldui [on\|off\|toggle]` | World-space UI 전환. 별칭 `ws` |
-| `/wimh all [on\|off]` | 세 영역을 한 번에 전환. 생략하면 on |
-| `/wimh apply` | 저장된 설정을 런타임에 다시 적용 |
+| `/wimh` | 메인 컨트롤 창 열기/닫기 |
+| `/wimh 3d\|2d\|worldui [on\|off\|toggle]` | 개별 레이어 수동 전환 (별칭: `world`, `ui`, `ws`) |
+| `/wimh mode full\|3doff\|eco\|ui\|blackout` | 프리셋 전환 |
+| `/wimh all [on\|off]` | 전체 임시 복구(`on`) 또는 블랙아웃(`off`) |
+| `/wimh restore` | 임시 복구 (저장 기본값 유지) |
+| `/wimh resume` | 임시 복구/수동 오버라이드 해제 및 절약 재개 |
+| `/wimh pause [1..1440]` | 지정한 분(생략 시 해제 전까지) 동안 일시정지 |
+| `/wimh auto [on\|off\|toggle]` | 자동 절약 토글 |
+| `/wimh apply` | 저장된 기본값 적용 |
+| `/wimh status` | 현재 정책 및 레이어 상태 출력 |
+| `/wimh config` | 설정 창 열기 |
+| `/wimh diag` | 진단 창 열기 |
 | `/wimh trim` | Manual DXGI Trim 요청 |
 | `/wimh help` | 사용법 출력 |
 
-- 명령어·단축키·체크박스는 지정한 영역의 저장 설정과 런타임 정책만 바꾸고 다른 영역은 건드리지 않습니다. toggle은 현재 런타임 상태를 기준으로 뒤집습니다.
-- 대소문자를 구분하지 않으므로 인게임 매크로에서 그대로 쓸 수 있습니다.
-
 ## 단축키
 
-- 3D world 토글 단축키는 3D world 체크박스 옆, 전부 복구 단축키는 Settings에서 등록합니다. Ctrl/Alt/Shift 조합을 지원하고 Esc로 등록을 취소합니다.
-- 조합키 없이 등록한 단축키는 Ctrl·Alt·Shift·Win을 함께 누르면 반응하지 않습니다. 조합키를 등록한 경우에도 조합이 정확히 일치해야 합니다.
-- Game 2D UI를 끄면 채팅·핫바·서버 정보 바(DTR)도 함께 숨겨집니다. 이때 복구 수단은 플러그인 창, 전부 복구 단축키, 그리고 선택한 모서리에 반투명하게 뜨는 조건부 플로팅 복구 바입니다. 플로팅 복구 바는 Game 2D UI가 꺼져 있는 동안 선택한 모서리에 반투명 상태로 나타나며 마우스를 올리면 선명해집니다. 표시 여부와 네 모서리 위치는 Settings에서 설정할 수 있고, 전부 복구 단축키는 Game 2D UI가 꺼져 있는 동안 보이지 않는 채팅 입력창에 포커스가 남아 있어도 동작합니다.
-- 서버 정보 바의 VRAM 항목을 왼쪽 클릭하면 창을 열고 닫습니다. Game 2D UI가 켜져 있을 때만 보이는 편의 기능입니다.
+`Settings -> Shortcuts`에서 6개 단축키를 등록할 수 있으며 모든 쌍의 중복 충돌을 감지합니다. `Ctrl`/`Alt`/`Shift` 조합을 지원하고 `Esc`로 등록을 취소합니다.
 
-## 화면과 진단
+- `ToggleWorld3D` (3D 월드 토글)
+- `ToggleSaving` (마지막 절약 프리셋 ↔ 임시 복구)
+- `CyclePreset` (`Full → 3D off → UI only`)
+- `ToggleGame2DUi` (게임 2D UI 토글, 최초 OFF 시 15초 확인)
+- `RestoreAll` (전체 임시 복구)
+- `ToggleWindow` (메인 창 토글)
 
-- 기본 화면에는 렌더링 토글 3개, VRAM 사용량/예산, Manual DXGI Trim을 표시합니다. DTR·로그인 자동 적용·자동 창 열기·전부 복구 단축키는 Settings에 있습니다.
-- 로그인 자동 적용을 끄면 플러그인 시작 후 첫 로그인과 재로그인 모두 렌더링을 전부 켠 상태로 시작합니다. 저장된 설정은 Apply saved settings 또는 `/wimh apply`로 적용합니다.
-- 경고는 노란색, 현재 오류는 빨간색, 지난 오류와 도움말은 회색으로 표시합니다.
-- Diagnostics는 저장한 요청 설정과 런타임 정책을 구분하고 훅 설치/호출 관측 상태·호출 횟수·차단 분기 실행 횟수·최근 호출 시각·최근 오류를 표시합니다. 불일치 시 Apply saved settings로 재적용할 수 있습니다.
-- 횟수는 플러그인 세션 누적이며 지역 이동과 로그아웃에도 유지합니다. 3D 안정성 관찰(120회 호출)은 최초 설치 후 무장되면 지역 이동에도 유지되며, 로그아웃이나 런타임 격리 복구 때만 재시작합니다. 카운터는 훅 실행을 나타내며 최종 화면 픽셀이나 GPU 부하 감소를 증명하지 않습니다.
-- 오류는 복구 후에도 Previous error로 남습니다. 함수 주소와 마지막 주소 해석 결과는 Developer details에서 확인합니다.
-- 훅 실행 중 런타임 불안정이나 Detour 예외가 감지되면 해당 훅을 격리하고 이후 호출은 원본 함수로 그대로 넘깁니다(차단하지 않음). 격리는 지역 이동이나 로그아웃 때 풀려 한 번 다시 시도합니다.
-- Summary/Verbose는 Activity log 하나로 통합했습니다. 최근 100개 또는 최대 1,000개 기록을 표시·복사·삭제할 수 있고, 전체 건수와 표시 건수를 함께 보여 줍니다. Auto-scroll을 켜 두면 맨 아래를 보고 있을 때 새 기록을 따라 내려갑니다. 설정·단축키 변경·훅 상태/오류·로그인·지역 이동·GPU 조회 상태 전환·Trim 요청을 기록하며 매 정상 렌더 호출은 기록하지 않습니다.
-- VRAM 분모는 DXGI 프로세스 예산입니다. Diagnostics에는 마지막 성공한 GPU 측정 이후 경과 시간도 표시합니다.
+Game 2D UI가 꺼져 있을 때 숨겨진 채팅 입력창에 포커스가 남아 있어도 `RestoreAll`, `ToggleGame2DUi`, `ToggleWindow`는 정상 동작합니다.
 
-## 렌더 함수 참조
+## DTR (서버 정보 바)
 
-- 3D world: FFXIVClientStructs `Manager.MemberFunctionPointers.Render`와 `Manager.Delegates.Render`를 직접 사용합니다. `Manager*`의 `Is3DRenderingDisabled` 필드를 호출 중에만 설정하고 복구합니다.
-- Game 2D UI: FFXIVClientStructs `UIModule.MemberFunctionPointers.Draw2D`와 `UIModule.Delegates.Draw2D`를 직접 사용합니다.
-- 두 함수의 시그니처·delegate·필드 오프셋은 FFXIVClientStructs가 소유합니다. 플러그인에서는 함수 포인터가 0이거나 게임 `.text` 밖이면 후킹을 중단합니다.
-- World-space UI: FFXIVClientStructs에 `UI3DModule.Update`의 C# 함수 정의가 없어 기존 패턴·delegate·오프셋 검증을 유지합니다. 게임 함수 자체가 없다는 뜻은 아닙니다. 훅 설치에 성공하면 호출될 때마다 OFF 정책에 따라 원본 갱신을 생략하고 월드 UI 상태를 초기화합니다. 이 경로는 3D world 차단과 독립적입니다.
+- `Hidden` / `Compact` / `VramOnly` / `StatusOnly` / `Detailed` 모드를 지원합니다.
+- 좌클릭: 메인 창 토글, 우클릭: 절약 토글.
+- 이벤트 기반으로 갱신되며 Game 2D UI가 꺼져 있을 때는 보이지 않습니다(복구 수단이 아닌 편의 기능).
+
+## IPC v1
+
+다른 플러그인과의 안전한 연동을 위해 읽기 및 **복구 전용** 엔드포인트만 제공합니다(외부 억제/끄기 엔드포인트는 제공하지 않습니다).
+
+| 엔드포인트 | 시그니처 | 설명 |
+| --- | --- | --- |
+| `WhereIsMyHead.v1.GetState` | `() -> (bool Game2DUi, bool WorldSpaceUi, bool World3D, bool IsAnySuppressed, string State, string Reason)` | 현재 정책 상태 조회 |
+| `WhereIsMyHead.v1.StateChanged` | `(bool Game2DUi, bool WorldSpaceUi, bool World3D, string State)` | 상태 변경 브로드캐스트 |
+| `WhereIsMyHead.v1.RequestRestore` | `(string owner, int seconds) -> bool` | 일시적 복구 임대 요청 (`1..300`초 클램핑) |
+
+## 렌더 함수 참조 및 안정성
+
+- **3D world**: FFXIVClientStructs `Manager.MemberFunctionPointers.Render` / `Manager.Delegates.Render` 사용. 120회 호출 안정성 관찰 후 무장합니다.
+- **Game 2D UI**: FFXIVClientStructs `UIModule.MemberFunctionPointers.Draw2D` / `UIModule.Delegates.Draw2D` 사용.
+- **World-space UI**: `UI3DModule.Update` 패턴·오프셋·스트라이드 검증(6개 typed 필드 + 8개 field marker)을 통과할 때만 활성화합니다.
+- 훅 실행 중 불안정이나 예외가 감지되면 해당 훅을 격리하고 원본 함수로 넘기며, 지역 이동/로그아웃 시 한 번 재시도합니다.
 
 ## Custom repository URL
 
@@ -61,4 +95,5 @@ https://raw.githubusercontent.com/bloooowfish/MyPluginMaster/refs/heads/main/rep
 
 ## 참고
 
-Manual DXGI Trim은 driver에 trim을 요청할 뿐이며 즉각적인 VRAM 감소를 보장하지 않습니다.
+- Manual/Auto DXGI Trim은 드라이버에 메모리 정리를 요청할 뿐이며 즉각적인 VRAM 감소를 보장하지 않습니다.
+- 단위 테스트는 정책·수식·레이아웃·다국어 정합성을 검증하며, 실제 렌더링 결과와 훅 안정성은 인게임 환경에서 최종 확인이 필요합니다.

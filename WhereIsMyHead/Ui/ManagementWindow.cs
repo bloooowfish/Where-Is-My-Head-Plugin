@@ -55,6 +55,7 @@ internal sealed class ManagementWindow : Window
     private readonly Action cancelEffectMeasurement;
     private readonly Func<EffectMeasureTickOutput?> getLastEffectTick;
     private readonly Func<GameFpsAdvice> readFpsAdvice;
+    private readonly Action<bool> setNvmlEnabled;
 
     private ManagementSection activeSection = ManagementSection.Settings;
     private SettingsTab activeSettingsTab = SettingsTab.General;
@@ -90,7 +91,8 @@ internal sealed class ManagementWindow : Window
         Action startEffectMeasurement,
         Action cancelEffectMeasurement,
         Func<EffectMeasureTickOutput?> getLastEffectTick,
-        Func<GameFpsAdvice> readFpsAdvice)
+        Func<GameFpsAdvice> readFpsAdvice,
+        Action<bool> setNvmlEnabled)
         : base(UiText.ManagementWindowTitle)
     {
         this.configuration = configuration;
@@ -107,6 +109,7 @@ internal sealed class ManagementWindow : Window
         this.cancelEffectMeasurement = cancelEffectMeasurement;
         this.getLastEffectTick = getLastEffectTick;
         this.readFpsAdvice = readFpsAdvice;
+        this.setNvmlEnabled = setNvmlEnabled;
 
         this.AllowBackgroundBlur = false;
         this.AllowClickthrough = false;
@@ -377,6 +380,15 @@ internal sealed class ManagementWindow : Window
 
         var battery = rules.BatteryOnlyAuto;
         if (ImGui.Checkbox(Loc.T("auto.battery"), ref battery)) { rules.BatteryOnlyAuto = battery; changed = true; }
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(WimhWidgets.Px(90f));
+        var batteryDelay = rules.BatteryDelaySeconds;
+        if (ImGui.InputInt($"{Loc.T("auto.battery_delay")}##BatteryDelay", ref batteryDelay))
+        {
+            rules.BatteryDelaySeconds = Math.Clamp(batteryDelay, 0, 600);
+            changed = true;
+        }
+        WimhWidgets.DrawHelp(Loc.T("auto.battery_help"));
 
         WimhWidgets.VerticalSpace(6f);
         ImGui.Separator();
@@ -558,6 +570,19 @@ internal sealed class ManagementWindow : Window
         }
 
         WimhWidgets.DrawHelp(Loc.T("recovery.forced_note"));
+
+        WimhWidgets.VerticalSpace(6f);
+        ImGui.Separator();
+        WimhWidgets.VerticalSpace(6f);
+
+        var blackoutStandby = this.configuration.ShowBlackoutStandby;
+        if (ImGui.Checkbox(Loc.T("recovery.standby_overlay"), ref blackoutStandby))
+        {
+            this.configuration.ShowBlackoutStandby = blackoutStandby;
+            this.configuration.Save();
+            this.logBuffer.Push($"Blackout standby screen {(blackoutStandby ? "enabled" : "disabled")}.");
+        }
+        WimhWidgets.DrawHelp(Loc.T("recovery.standby_help"));
     }
 
     private void DrawViewTab()
@@ -587,26 +612,24 @@ internal sealed class ManagementWindow : Window
         ImGui.Separator();
         ImGui.TextColored(ImGuiColors.DalamudGrey, Loc.T("view.future_header"));
 
-        var blackoutStandby = this.configuration.ShowBlackoutStandby;
-        if (ImGui.Checkbox(Loc.T("view.blackout_standby"), ref blackoutStandby))
-        {
-            this.configuration.ShowBlackoutStandby = blackoutStandby;
-            this.configuration.Save();
-        }
-
         var autoTrim = this.configuration.AutoTrimOnMinimize;
         if (ImGui.Checkbox(Loc.T("view.auto_trim"), ref autoTrim))
         {
             this.configuration.AutoTrimOnMinimize = autoTrim;
             this.configuration.Save();
+            this.logBuffer.Push($"Auto DXGI Trim on minimize {(autoTrim ? "enabled" : "disabled")}.");
         }
+        WimhWidgets.DrawHelp(Loc.T("view.auto_trim_help"));
 
         var nvml = this.configuration.EnableNvmlPower;
         if (ImGui.Checkbox(Loc.T("view.nvml"), ref nvml))
         {
             this.configuration.EnableNvmlPower = nvml;
             this.configuration.Save();
+            this.setNvmlEnabled(nvml);
+            this.logBuffer.Push($"NVML board power telemetry {(nvml ? "enabled" : "disabled")}.");
         }
+        WimhWidgets.DrawHelp(Loc.T("view.nvml_help"));
     }
 
     private void DrawDiagnosticsSection()

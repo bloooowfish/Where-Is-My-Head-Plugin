@@ -15,9 +15,13 @@ internal sealed class TelemetryCoordinator : IDisposable
     private readonly GpuTelemetryService vramService;
     private readonly GpuEngineMonitor gpuMonitor;
     private readonly FpsTracker fpsTracker;
+    private readonly PowerTelemetryService? powerService;
+    private readonly NvmlPowerProvider? nvmlProvider;
 
     private GpuTelemetrySnapshot latestVram;
     private GpuEngineSnapshot latestGpu;
+    private PowerSnapshot? latestPower;
+    private NvmlPowerSnapshot? latestNvml;
     private DateTime? savingStartedUtc;
     private DateTime lastPublishUtc = DateTime.MinValue;
     private TelemetrySnapshot snapshot = TelemetrySnapshot.Empty;
@@ -26,18 +30,35 @@ internal sealed class TelemetryCoordinator : IDisposable
     public TelemetryCoordinator(
         GpuTelemetryService vramService,
         GpuEngineMonitor gpuMonitor,
-        FpsTracker? fpsTracker = null)
+        FpsTracker? fpsTracker = null,
+        PowerTelemetryService? powerService = null,
+        NvmlPowerProvider? nvmlProvider = null)
     {
         this.vramService = vramService ?? throw new ArgumentNullException(nameof(vramService));
         this.gpuMonitor = gpuMonitor ?? throw new ArgumentNullException(nameof(gpuMonitor));
         this.fpsTracker = fpsTracker ?? new FpsTracker();
+        this.powerService = powerService;
+        this.nvmlProvider = nvmlProvider;
 
         this.latestVram = vramService.Snapshot;
         this.latestGpu = gpuMonitor.Snapshot;
-        this.snapshot = TelemetrySnapshot.Build(this.latestGpu, this.fpsTracker.Snapshot, this.latestVram, null, DateTime.UtcNow);
+        this.latestPower = powerService?.Snapshot;
+        this.latestNvml = nvmlProvider?.Snapshot;
+        this.snapshot = TelemetrySnapshot.Build(
+            this.latestGpu,
+            this.fpsTracker.Snapshot,
+            this.latestVram,
+            null,
+            DateTime.UtcNow,
+            this.latestPower,
+            this.latestNvml);
 
         vramService.SnapshotChanged += this.OnVramChanged;
         gpuMonitor.SnapshotChanged += this.OnGpuChanged;
+        if (powerService is not null)
+            powerService.SnapshotChanged += this.OnPowerChanged;
+        if (nvmlProvider is not null)
+            nvmlProvider.SnapshotChanged += this.OnNvmlChanged;
     }
 
     public event Action<TelemetrySnapshot>? SnapshotChanged;
@@ -103,6 +124,10 @@ internal sealed class TelemetryCoordinator : IDisposable
 
         this.vramService.SnapshotChanged -= this.OnVramChanged;
         this.gpuMonitor.SnapshotChanged -= this.OnGpuChanged;
+        if (this.powerService is not null)
+            this.powerService.SnapshotChanged -= this.OnPowerChanged;
+        if (this.nvmlProvider is not null)
+            this.nvmlProvider.SnapshotChanged -= this.OnNvmlChanged;
     }
 
     private void OnVramChanged(GpuTelemetrySnapshot vram)
@@ -115,6 +140,18 @@ internal sealed class TelemetryCoordinator : IDisposable
     {
         lock (this.gate)
             this.latestGpu = gpu;
+    }
+
+    private void OnPowerChanged(PowerSnapshot power)
+    {
+        lock (this.gate)
+            this.latestPower = power;
+    }
+
+    private void OnNvmlChanged(NvmlPowerSnapshot nvml)
+    {
+        lock (this.gate)
+            this.latestNvml = nvml;
     }
 
     private void RebuildAndPublish(DateTime utcNow)
@@ -130,7 +167,9 @@ internal sealed class TelemetryCoordinator : IDisposable
                 this.fpsTracker.Snapshot,
                 this.latestVram,
                 this.savingStartedUtc,
-                utcNow);
+                utcNow,
+                this.latestPower,
+                this.latestNvml);
             this.snapshot = next;
             this.lastPublishUtc = utcNow;
         }
