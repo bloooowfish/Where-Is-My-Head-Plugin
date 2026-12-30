@@ -26,6 +26,8 @@ internal sealed unsafe class World3DHookController : IRenderHookController, IDis
             new(InstallState.NotScanned, PolicyState.Enabled, DiagnosticCode.None), activity);
     }
 
+    public event Action<HookStatus>? StatusChanged;
+
     public HookStatus Status
     {
         get { lock (this.gate) return this.diagnostics.Status; }
@@ -63,16 +65,21 @@ internal sealed unsafe class World3DHookController : IRenderHookController, IDis
             PluginServices.Log.Information("World3D resolver: {Diagnostics}", decision.Diagnostics);
             if (decision.State != InstallState.Resolved || decision.Address == 0)
             {
+                HookStatus failPrev;
+                HookStatus failNext;
                 lock (this.gate)
                 {
-                    this.diagnostics.SetStatus(this.diagnostics.Status with
+                    failPrev = this.diagnostics.Status;
+                    failNext = failPrev with
                     {
                         InstallState = decision.State,
                         DiagnosticCode = decision.DiagnosticCode,
-                    });
+                    };
+                    this.diagnostics.SetStatus(failNext);
                     this.diagnostics.RecordError(decision.DiagnosticCode, decision.Diagnostics);
                 }
 
+                this.RaiseStatusChanged(failPrev, failNext);
                 return;
             }
 
@@ -91,6 +98,8 @@ internal sealed unsafe class World3DHookController : IRenderHookController, IDis
             }
 
             var disposeAfterUnlock = false;
+            HookStatus prev = default;
+            HookStatus next = default;
             lock (this.gate)
             {
                 if (this.disposed)
@@ -103,16 +112,20 @@ internal sealed unsafe class World3DHookController : IRenderHookController, IDis
                     this.detour = localDetour;
                     this.hook = localHook;
                     this.original = localOriginal;
-                    this.diagnostics.SetStatus(this.diagnostics.Status with
+                    prev = this.diagnostics.Status;
+                    next = prev with
                     {
                         InstallState = InstallState.Resolved,
                         DiagnosticCode = DiagnosticCode.None,
-                    });
+                    };
+                    this.diagnostics.SetStatus(next);
                 }
             }
 
             if (disposeAfterUnlock)
                 localHook.Dispose();
+            else
+                this.RaiseStatusChanged(prev, next);
         }
         catch (Exception ex)
         {
@@ -127,54 +140,76 @@ internal sealed unsafe class World3DHookController : IRenderHookController, IDis
 
     public void SetPolicy(RenderPolicy policy)
     {
+        if (this.SetPolicyCore(policy, out var prev, out var next))
+            this.RaiseStatusChanged(prev, next);
+    }
+
+    internal bool SetPolicyCore(RenderPolicy policy, out HookStatus prev, out HookStatus next)
+    {
         lock (this.gate)
         {
             this.Policy = policy;
-            this.diagnostics.SetStatus(this.diagnostics.Status with
+            prev = this.diagnostics.Status;
+            next = prev with
             {
                 PolicyState = policy.World3DEnabled ? PolicyState.Enabled : PolicyState.DisabledByPolicy,
-            });
+            };
+            this.diagnostics.SetStatus(next);
+            return prev != next;
         }
     }
 
     public void ResetObservation()
     {
+        HookStatus prev;
+        HookStatus next;
         lock (this.gate)
         {
             if (this.disposed)
                 return;
 
-            this.ResetObservationCore();
+            (prev, next) = this.ResetObservationCore();
         }
+
+        this.RaiseStatusChanged(prev, next);
     }
 
     public bool RecoverQuarantined()
     {
+        HookStatus prev;
+        HookStatus next;
         lock (this.gate)
         {
             // 정상(Armed/관찰 중)이거나 설치 실패 상태는 건드리지 않고, 런타임 격리만 지역 이동 때 재시도한다.
             if (this.disposed || (!this.faulted && !this.diagnostics.Status.IsRuntimeQuarantined))
                 return false;
 
-            this.ResetObservationCore();
-            return true;
+            (prev, next) = this.ResetObservationCore();
         }
+
+        this.RaiseStatusChanged(prev, next);
+        return true;
     }
 
-    private void ResetObservationCore()
+    private (HookStatus Prev, HookStatus Next) ResetObservationCore()
     {
         this.faulted = false;
         this.observation.Reset();
-        this.diagnostics.SetStatus(this.diagnostics.Status with
+        var prev = this.diagnostics.Status;
+        var next = prev with
         {
             InstallState = this.hook is null ? InstallState.NotScanned : InstallState.Resolved,
             DiagnosticCode = DiagnosticCode.None,
-        });
+        };
+        this.diagnostics.SetStatus(next);
+        return (prev, next);
     }
 
     public void Dispose()
     {
         Hook<Manager.Delegates.Render>? localHook;
+        HookStatus prev;
+        HookStatus next;
         lock (this.gate)
         {
             if (this.disposed)
@@ -182,11 +217,14 @@ internal sealed unsafe class World3DHookController : IRenderHookController, IDis
 
             this.disposed = true;
             this.Policy = RenderPolicy.AllEnabled;
-            this.diagnostics.SetStatus(this.diagnostics.Status with { PolicyState = PolicyState.Enabled });
+            prev = this.diagnostics.Status;
+            next = prev with { PolicyState = PolicyState.Enabled };
+            this.diagnostics.SetStatus(next);
             localHook = this.hook;
             this.hook = null;
         }
 
+        this.RaiseStatusChanged(prev, next);
         localHook?.Dispose();
     }
 
@@ -200,6 +238,8 @@ internal sealed unsafe class World3DHookController : IRenderHookController, IDis
         {
             var threadId = NativeMethods.GetCurrentThreadId();
             var useClearOnly = false;
+            HookStatus prev = default;
+            HookStatus next = default;
             lock (this.gate)
             {
                 // 해제 중이거나 격리된 훅은 관찰 상태를 덮어쓰지 않고 차단 없이 원본만 호출한다.
@@ -209,20 +249,24 @@ internal sealed unsafe class World3DHookController : IRenderHookController, IDis
                     this.observation.Record(threadId, (nuint)manager, reentered);
                     var installState = this.observation.DecideInstallState();
                     var code = this.observation.DiagnosticCode;
-                    var codeChanged = code != this.diagnostics.Status.DiagnosticCode;
-                    this.diagnostics.SetStatus(this.diagnostics.Status with
+                    prev = this.diagnostics.Status;
+                    var codeChanged = code != prev.DiagnosticCode;
+                    next = prev with
                     {
                         InstallState = installState,
                         DiagnosticCode = code,
-                    });
+                    };
+                    this.diagnostics.SetStatus(next);
 
                     // 관찰 오류는 새로 생기거나 바뀔 때만 기록해 렌더 호출마다 문자열을 만들지 않는다.
                     if (codeChanged && code != DiagnosticCode.None)
                         this.diagnostics.RecordError(code, $"Runtime observation: {code}");
 
-                    useClearOnly = manager != null && this.diagnostics.Status.ShouldUseWorld3DClearOnly;
+                    useClearOnly = manager != null && next.ShouldUseWorld3DClearOnly;
                 }
             }
+
+            this.RaiseStatusChanged(prev, next);
 
             // 차단하지 않는 호출도 관찰 전용 guard를 거쳐, 바깥 호출이 켠 차단을 중첩 호출 동안 잠시 푼다.
             using var guard = new ManagerFlagGuard(manager, useClearOnly, unchecked((int)threadId));
@@ -251,17 +295,42 @@ internal sealed unsafe class World3DHookController : IRenderHookController, IDis
 
     private void Quarantine(DiagnosticCode code, Exception ex)
     {
+        HookStatus prev;
+        HookStatus next;
         lock (this.gate)
         {
             if (code == DiagnosticCode.DetourException)
                 this.faulted = true;
             if (this.diagnostics.RecordError(code, $"{ex.GetType().Name}: {ex.Message}"))
                 PluginServices.Log.Error(ex, "World3D hook quarantined: {Code}", code);
-            this.diagnostics.SetStatus(this.diagnostics.Status with
+            prev = this.diagnostics.Status;
+            next = prev with
             {
                 InstallState = InstallState.Quarantined,
                 DiagnosticCode = code,
-            });
+            };
+            this.diagnostics.SetStatus(next);
+        }
+
+        this.RaiseStatusChanged(prev, next);
+    }
+
+    internal void RaiseStatusChanged(HookStatus previous, HookStatus current)
+    {
+        if (previous == current)
+            return;
+
+        var handler = this.StatusChanged;
+        if (handler is null)
+            return;
+
+        try
+        {
+            handler(current);
+        }
+        catch
+        {
+            // Listener faults must never quarantine a healthy render hook.
         }
     }
 }

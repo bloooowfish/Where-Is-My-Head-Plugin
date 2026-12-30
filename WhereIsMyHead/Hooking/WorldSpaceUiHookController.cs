@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using Dalamud.Hooking;
+using FFXIVClientStructs.FFXIV.Client.UI;
 using WhereIsMyHead.Runtime;
 
 namespace WhereIsMyHead.Hooking;
@@ -10,16 +11,10 @@ internal delegate byte WorldSpaceUiUpdateDelegate(nint ui3DModule);
 
 internal sealed unsafe class WorldSpaceUiHookController : IRenderHookController, IDisposable
 {
-    private const int NameplateCountOffset = 0x14CD8;
-    private const int AllianceCountOffset = 0x14E70;
-    private const int PartyCountOffset = 0x15348;
-    private const int TargetCountOffset = 0x15570;
-    private const int TargetPtrOffset = 0x15578;
-    private const int UnknownCountOffset = 0x15E80;
-    private const int FieldMarkerBaseOffset = 0x17444;
+    private const int FieldMarkerBaseOffset = (int)WorldSpaceUiSignatures.FieldMarkerBaseOffset;
     private const int FieldMarkerStride = 0x20;
-    private const int FieldMarkerCountOffset = 0x17428;
-    private const int FieldMarkerCursorOffset = 0x1742C;
+    private const int FieldMarkerCountOffset = (int)WorldSpaceUiSignatures.FieldMarkerCountOffset;
+    private const int FieldMarkerCursorOffset = (int)WorldSpaceUiSignatures.FieldMarkerCursorOffset;
     private const int FieldMarkerCount = 8;
 
     private readonly object gate = new();
@@ -36,6 +31,8 @@ internal sealed unsafe class WorldSpaceUiHookController : IRenderHookController,
         this.diagnostics = new HookDiagnosticsTracker("WorldSpaceUI",
             new(InstallState.NotScanned, PolicyState.Enabled, DiagnosticCode.None), activity);
     }
+
+    public event Action<HookStatus>? StatusChanged;
 
     public HookStatus Status
     {
@@ -70,16 +67,21 @@ internal sealed unsafe class WorldSpaceUiHookController : IRenderHookController,
             PluginServices.Log.Information("WorldSpaceUI resolver: {Diagnostics}", decision.Diagnostics);
             if (decision.State != InstallState.Resolved || decision.Address == 0)
             {
+                HookStatus failPrev;
+                HookStatus failNext;
                 lock (this.gate)
                 {
-                    this.diagnostics.SetStatus(this.diagnostics.Status with
+                    failPrev = this.diagnostics.Status;
+                    failNext = failPrev with
                     {
                         InstallState = decision.State,
                         DiagnosticCode = decision.DiagnosticCode,
-                    });
+                    };
+                    this.diagnostics.SetStatus(failNext);
                     this.diagnostics.RecordError(decision.DiagnosticCode, decision.Diagnostics);
                 }
 
+                this.RaiseStatusChanged(failPrev, failNext);
                 return;
             }
 
@@ -98,6 +100,8 @@ internal sealed unsafe class WorldSpaceUiHookController : IRenderHookController,
             }
 
             var disposeAfterUnlock = false;
+            HookStatus prev = default;
+            HookStatus next = default;
             lock (this.gate)
             {
                 if (this.disposed)
@@ -110,16 +114,20 @@ internal sealed unsafe class WorldSpaceUiHookController : IRenderHookController,
                     this.detour = localDetour;
                     this.hook = localHook;
                     this.original = localOriginal;
-                    this.diagnostics.SetStatus(this.diagnostics.Status with
+                    prev = this.diagnostics.Status;
+                    next = prev with
                     {
                         InstallState = InstallState.Armed,
                         DiagnosticCode = DiagnosticCode.None,
-                    });
+                    };
+                    this.diagnostics.SetStatus(next);
                 }
             }
 
             if (disposeAfterUnlock)
                 localHook.Dispose();
+            else
+                this.RaiseStatusChanged(prev, next);
         }
         catch (Exception ex)
         {
@@ -134,63 +142,88 @@ internal sealed unsafe class WorldSpaceUiHookController : IRenderHookController,
 
     public void SetPolicy(RenderPolicy policy)
     {
+        if (this.SetPolicyCore(policy, out var prev, out var next))
+            this.RaiseStatusChanged(prev, next);
+    }
+
+    internal bool SetPolicyCore(RenderPolicy policy, out HookStatus prev, out HookStatus next)
+    {
         lock (this.gate)
         {
-            this.diagnostics.SetStatus(this.diagnostics.Status with
+            prev = this.diagnostics.Status;
+            next = prev with
             {
                 PolicyState = policy.WorldSpaceUiEnabled ? PolicyState.Enabled : PolicyState.DisabledByPolicy,
-            });
+            };
+            this.diagnostics.SetStatus(next);
+            return prev != next;
         }
     }
 
     public void ResetObservation()
     {
+        HookStatus prev;
+        HookStatus next;
         lock (this.gate)
         {
             if (this.disposed)
                 return;
 
-            this.ResetObservationCore();
+            (prev, next) = this.ResetObservationCore();
         }
+
+        this.RaiseStatusChanged(prev, next);
     }
 
     public bool RecoverQuarantined()
     {
+        HookStatus prev;
+        HookStatus next;
         lock (this.gate)
         {
             // 정상(Armed)이거나 설치 실패 상태는 건드리지 않고, 런타임 격리만 지역 이동 때 재시도한다.
             if (this.disposed || (!this.faulted && !this.diagnostics.Status.IsRuntimeQuarantined))
                 return false;
 
-            this.ResetObservationCore();
-            return true;
+            (prev, next) = this.ResetObservationCore();
         }
+
+        this.RaiseStatusChanged(prev, next);
+        return true;
     }
 
-    private void ResetObservationCore()
+    private (HookStatus Prev, HookStatus Next) ResetObservationCore()
     {
         this.faulted = false;
-        this.diagnostics.SetStatus(this.diagnostics.Status with
+        var prev = this.diagnostics.Status;
+        var next = prev with
         {
             InstallState = this.hook is null ? InstallState.NotScanned : InstallState.Armed,
             DiagnosticCode = DiagnosticCode.None,
-        });
+        };
+        this.diagnostics.SetStatus(next);
+        return (prev, next);
     }
 
     public void Dispose()
     {
         Hook<WorldSpaceUiUpdateDelegate>? localHook;
+        HookStatus prev;
+        HookStatus next;
         lock (this.gate)
         {
             if (this.disposed)
                 return;
 
             this.disposed = true;
-            this.diagnostics.SetStatus(this.diagnostics.Status with { PolicyState = PolicyState.Enabled });
+            prev = this.diagnostics.Status;
+            next = prev with { PolicyState = PolicyState.Enabled };
+            this.diagnostics.SetStatus(next);
             localHook = this.hook;
             this.hook = null;
         }
 
+        this.RaiseStatusChanged(prev, next);
         localHook?.Dispose();
     }
 
@@ -200,22 +233,28 @@ internal sealed unsafe class WorldSpaceUiHookController : IRenderHookController,
         try
         {
             var skip = false;
+            HookStatus prev = default;
+            HookStatus next = default;
             lock (this.gate)
             {
                 // 해제 중이거나 격리된 훅은 상태를 덮어쓰지 않고 원본만 호출한다.
                 if (!this.disposed && !this.faulted)
                 {
                     this.diagnostics.RecordCall();
-                    this.diagnostics.SetStatus(this.diagnostics.Status with
+                    prev = this.diagnostics.Status;
+                    next = prev with
                     {
                         InstallState = InstallState.Armed,
                         DiagnosticCode = DiagnosticCode.None,
-                    });
-                    skip = this.diagnostics.Status.ShouldSkipWorldSpaceUiUpdate;
+                    };
+                    this.diagnostics.SetStatus(next);
+                    skip = next.ShouldSkipWorldSpaceUiUpdate;
                     if (skip && ui3DModule != 0)
                         this.diagnostics.RecordSuppression();
                 }
             }
+
+            this.RaiseStatusChanged(prev, next);
 
             if (!skip)
             {
@@ -238,13 +277,16 @@ internal sealed unsafe class WorldSpaceUiHookController : IRenderHookController,
         if (ui3DModule == 0)
             return;
 
+        var module = (UI3DModule*)ui3DModule;
+        module->SortedObjectInfoCount = 0;
+        module->NamePlateObjectInfoCount = 0;
+        module->CharacterObjectInfoCount = 0;
+        module->MapObjectInfoCount = 0;
+        module->TargetObjectInfo = null;
+        module->MemberInfoCount = 0;
+
+        // Field marker storage is unmapped in FFXIVClientStructs; verified in ffxiv_dx11.exe RVA 0x77C3C0.
         var baseAddress = (byte*)ui3DModule;
-        ZeroDword(baseAddress, NameplateCountOffset);
-        ZeroDword(baseAddress, AllianceCountOffset);
-        ZeroDword(baseAddress, PartyCountOffset);
-        ZeroDword(baseAddress, TargetCountOffset);
-        *(ulong*)(baseAddress + TargetPtrOffset) = 0;
-        ZeroDword(baseAddress, UnknownCountOffset);
         ZeroDword(baseAddress, FieldMarkerCountOffset);
         ZeroDword(baseAddress, FieldMarkerCursorOffset);
 
@@ -257,17 +299,42 @@ internal sealed unsafe class WorldSpaceUiHookController : IRenderHookController,
 
     private void Quarantine(DiagnosticCode code, Exception ex)
     {
+        HookStatus prev;
+        HookStatus next;
         lock (this.gate)
         {
             if (code == DiagnosticCode.DetourException)
                 this.faulted = true;
             if (this.diagnostics.RecordError(code, $"{ex.GetType().Name}: {ex.Message}"))
                 PluginServices.Log.Error(ex, "WorldSpaceUI hook quarantined: {Code}", code);
-            this.diagnostics.SetStatus(this.diagnostics.Status with
+            prev = this.diagnostics.Status;
+            next = prev with
             {
                 InstallState = InstallState.Quarantined,
                 DiagnosticCode = code,
-            });
+            };
+            this.diagnostics.SetStatus(next);
+        }
+
+        this.RaiseStatusChanged(prev, next);
+    }
+
+    internal void RaiseStatusChanged(HookStatus previous, HookStatus current)
+    {
+        if (previous == current)
+            return;
+
+        var handler = this.StatusChanged;
+        if (handler is null)
+            return;
+
+        try
+        {
+            handler(current);
+        }
+        catch
+        {
+            // Listener faults must never quarantine a healthy render hook.
         }
     }
 }

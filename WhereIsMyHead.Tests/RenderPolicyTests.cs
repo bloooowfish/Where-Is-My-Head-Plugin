@@ -78,4 +78,26 @@ public sealed class RenderPolicyTests
         Assert.Equal(new RenderPolicy(false, true, false), policy.With(RenderArea.Game2DUi, false));
         Assert.Equal(new RenderPolicy(true, false, false), policy.With(RenderArea.WorldSpaceUi, false));
     }
+
+    [Theory]
+    [InlineData("Full", true, true, true)]
+    [InlineData("Eco3D", true, true, false)]
+    [InlineData("UiOnly", true, false, false)]
+    [InlineData("Blackout", false, false, false)]
+    public void Preset_RoundTripsWithRenderPolicy(string presetName, bool g2d, bool ws, bool w3d)
+    {
+        var preset = System.Enum.Parse<RenderPreset>(presetName);
+        var policy = RenderPolicy.FromPreset(preset);
+
+        Assert.Equal(new RenderPolicy(g2d, ws, w3d), policy);
+        Assert.Equal(preset, policy.MatchPreset());
+    }
+
+    [Fact]
+    public void MatchPreset_ReturnsCustom_ForNonStandardCombination()
+    {
+        Assert.Equal(RenderPreset.Custom, new RenderPolicy(false, true, true).MatchPreset());
+        Assert.Equal(RenderPreset.Custom, new RenderPolicy(true, false, true).MatchPreset());
+        Assert.Equal(RenderPreset.Custom, new RenderPolicy(false, false, true).MatchPreset());
+    }
 }

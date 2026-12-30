@@ -3,8 +3,28 @@ using WhereIsMyHead.Runtime;
 
 namespace WhereIsMyHead.Ui;
 
+internal enum ActivityLogCategory
+{
+    All = 0,
+    Policy = 1,
+    Auto = 2,
+    Hook = 3,
+    Lifecycle = 4,
+    Gpu = 5,
+}
+
 internal static class DiagnosticPresentation
 {
+    public static readonly string[] ActivityCategoryLabels =
+    [
+        "All",
+        "Policy",
+        "Auto",
+        "Hook",
+        "Lifecycle",
+        "GPU",
+    ];
+
     public static string OnOff(bool enabled) => enabled ? "ON" : "OFF";
 
     public static bool RuntimeEnabled(HookDiagnosticsSnapshot diagnostics) =>
@@ -44,6 +64,99 @@ internal static class DiagnosticPresentation
         return "Installed; calls observed";
     }
 
+    public static string StageBadge(HookDiagnosticsSnapshot diagnostics)
+    {
+        if (HasCurrentFailure(diagnostics))
+            return diagnostics.Status.InstallState.ToString();
+        if (diagnostics.Status.InstallState == InstallState.NotScanned)
+            return "Not installed";
+        if (diagnostics.CallCount == 0)
+            return "Waiting";
+        if (diagnostics.Status.InstallState == InstallState.Resolved && diagnostics.ObservationTarget > 0)
+            return $"{diagnostics.ObservationCount:N0}/{diagnostics.ObservationTarget:N0}";
+        return "Active";
+    }
+
+    public static string OverallStatusLabel(OverallStatus status) => status switch
+    {
+        OverallStatus.Full => "Full",
+        OverallStatus.Starting => "Starting",
+        OverallStatus.Saving => "Saving",
+        OverallStatus.Paused => "Paused",
+        OverallStatus.Attention => "Attention",
+        _ => status.ToString(),
+    };
+
+    public static string ReasonShort(PolicyReason reason) => reason switch
+    {
+        PolicyReason.SavedSetting => "saved",
+        PolicyReason.AutoApplyDisabled => "not applied",
+        PolicyReason.LoggedOut => "logged out",
+        PolicyReason.HookQuarantined => "hook issue",
+        PolicyReason.DutyPop => "duty ready",
+        PolicyReason.ExternalRestoreLease => "external",
+        PolicyReason.TemporaryRestore => "paused",
+        PolicyReason.ManualOverride => "manual",
+        PolicyReason.Combat => "combat",
+        PolicyReason.Duty => "duty",
+        PolicyReason.Cutscene => "cutscene",
+        PolicyReason.Gpose => "GPose",
+        PolicyReason.Portrait => "portrait",
+        PolicyReason.Background => "background",
+        PolicyReason.Minimized => "minimized",
+        PolicyReason.Afk => "AFK",
+        PolicyReason.Idle => "idle",
+        PolicyReason.Crafting => "crafting",
+        PolicyReason.Battery => "battery",
+        PolicyReason.BetweenAreasDeferred => "zone change",
+        _ => reason.ToString(),
+    };
+
+    public static string SourceTag(AreaDecision decision) => decision.Source switch
+    {
+        PolicySource.Saved => decision.Reason == PolicyReason.AutoApplyDisabled ? "not applied" : "preset",
+        PolicySource.Manual => decision.Reason == PolicyReason.TemporaryRestore ? "manual: pause" : "manual",
+        PolicySource.AutoSave => $"auto: {ReasonShort(decision.Reason)}",
+        PolicySource.AutoRestore => $"auto: {ReasonShort(decision.Reason)}",
+        PolicySource.Safety => $"safety: {ReasonShort(decision.Reason)}",
+        _ => decision.Source.ToString(),
+    };
+
+    public static string FormatDuration(TimeSpan elapsed)
+    {
+        if (elapsed < TimeSpan.Zero)
+            elapsed = TimeSpan.Zero;
+        if (elapsed.TotalHours >= 1)
+            return $"{(int)elapsed.TotalHours}:{elapsed.Minutes:D2}:{elapsed.Seconds:D2}";
+        return $"{(int)elapsed.TotalMinutes:D2}:{elapsed.Seconds:D2}";
+    }
+
+    public static bool IsWarmupStalled(HookDiagnosticsSnapshot world3D, TimeSpan elapsedSinceStart) =>
+        world3D.Status.InstallState is InstallState.Resolved or InstallState.NotScanned &&
+        world3D.CallCount == 0 &&
+        elapsedSinceStart >= TimeSpan.FromSeconds(5);
+
+    public static bool MatchesLogCategory(string line, ActivityLogCategory category)
+    {
+        if (category == ActivityLogCategory.All)
+            return true;
+
+        return category switch
+        {
+            ActivityLogCategory.Policy =>
+                ContainsAny(line, "[Policy]", "Preset ", "Saved ", "Temporary restore", "Resumed saving", "manual override", "Game 2D UI ", "World-space UI ", "3D world ", "All rendering "),
+            ActivityLogCategory.Auto =>
+                ContainsAny(line, "[Auto]", "Automation "),
+            ActivityLogCategory.Hook =>
+                ContainsAny(line, "state:", "error:", "hook", "Hook", "Observation", "Quarantined", "Resolved"),
+            ActivityLogCategory.Lifecycle =>
+                ContainsAny(line, "[Lifecycle]", "Plugin loaded", "Runtime lifecycle", "Logged in", "Logged out", "Territory changed"),
+            ActivityLogCategory.Gpu =>
+                ContainsAny(line, "[GPU]", "DXGI", "VRAM", "Trim", "NVML"),
+            _ => true,
+        };
+    }
+
     public static string Age(DateTime? timestampUtc, DateTime nowUtc)
     {
         if (timestampUtc is null)
@@ -59,5 +172,16 @@ internal static class DiagnosticPresentation
         if (elapsed < TimeSpan.FromDays(1))
             return $"{(int)elapsed.TotalHours}h ago";
         return $"{(int)elapsed.TotalDays}d ago";
+    }
+
+    private static bool ContainsAny(string text, params string[] terms)
+    {
+        foreach (var term in terms)
+        {
+            if (text.Contains(term, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
     }
 }

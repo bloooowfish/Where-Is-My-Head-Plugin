@@ -1,7 +1,10 @@
 using System;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Dalamud.Game.Command;
+using Dalamud.Interface.ImGuiNotification;
+using Dalamud.Interface.Windowing;
 using Dalamud.IoC;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
@@ -16,6 +19,8 @@ public sealed class Plugin : IDalamudPlugin
 {
     private const string CommandName = "/wimh";
     private const string ChatTag = "WIMH";
+    private const string DutyPopAlertText = "Duty ready — rendering restored for 60s";
+    private static readonly TimeSpan DrawErrorLogInterval = TimeSpan.FromSeconds(5);
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static IPluginLog Log { get; set; } = null!;
@@ -27,18 +32,32 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] private static IClientState ClientState { get; set; } = null!;
     [PluginService] private static IKeyState KeyState { get; set; } = null!;
     [PluginService] private static IChatGui Chat { get; set; } = null!;
+    [PluginService] private static IGameGui GameGui { get; set; } = null!;
+    [PluginService] private static ICondition Condition { get; set; } = null!;
+    [PluginService] private static IPlayerState PlayerState { get; set; } = null!;
+    [PluginService] private static IDutyState DutyState { get; set; } = null!;
+    [PluginService] private static INotificationManager NotificationManager { get; set; } = null!;
+    [PluginService] private static IGameConfig GameConfig { get; set; } = null!;
+    [PluginService] private static IPartyList PartyList { get; set; } = null!;
 
     private readonly CancellationTokenSource lifetimeCts = new();
     private readonly Configuration configuration;
     private readonly PluginLogBuffer logBuffer;
     private readonly RenderHookController renderHooks;
-    private readonly RenderControl renderControl;
+    private readonly RenderPolicyCoordinator coordinator;
+    private readonly Game2DConfirmationState confirmationState;
     private readonly GpuTelemetryService telemetry;
     private readonly DtrVramEntry dtr;
+    private readonly HotkeyController hotkeys;
+    private readonly WindowSystem windowSystem;
     private readonly MainWindow mainWindow;
+    private readonly ManagementWindow managementWindow;
     private readonly RecoveryBar recoveryBar;
+    private readonly Game2DConfirmationWindow confirmationWindow;
     private readonly LoginLifecycleController loginLifecycle;
-    private bool disposed;
+    private readonly Stopwatch timerCheckWatch = Stopwatch.StartNew();
+    private DateTime lastDrawErrorLogUtc = DateTime.MinValue;
+    private volatile bool disposed;
 
     public Plugin()
     {
@@ -50,44 +69,87 @@ public sealed class Plugin : IDalamudPlugin
             SigScanner,
             Framework,
             DtrBar,
-            ClientState);
+            ClientState,
+            GameGui,
+            Condition,
+            PlayerState,
+            DutyState,
+            NotificationManager,
+            GameConfig,
+            PartyList);
 
         var uiBuilder = PluginInterface.UiBuilder;
         // GPose에서도 렌더링 토글 창을 조작할 수 있도록 자동 숨김을 해제한다.
         uiBuilder.DisableGposeUiHide = true;
 
         this.configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        if (this.configuration.MigrateIfNeeded())
+            this.configuration.Save();
+
         this.logBuffer = new PluginLogBuffer();
         this.renderHooks = new RenderHookController(this.logBuffer);
-        this.renderHooks.SetPolicy(LoginLifecycleController.InitialPolicy(this.configuration));
-        this.renderControl = new RenderControl(this.configuration, this.renderHooks, this.logBuffer);
+
+        this.coordinator = new RenderPolicyCoordinator(this.configuration, this.renderHooks, this.logBuffer);
+        this.confirmationState = new Game2DConfirmationState();
         this.telemetry = new GpuTelemetryService(this.lifetimeCts.Token, this.logBuffer);
-        this.dtr = new DtrVramEntry(this.telemetry, this.renderHooks.World3D, this.configuration, () => this.mainWindow?.Toggle());
-        var hotkeys = new HotkeyController(this.configuration, KeyState, this.renderControl, this.logBuffer);
+        this.hotkeys = new HotkeyController(this.configuration, KeyState, this.coordinator, this.logBuffer);
+
+        this.windowSystem = new WindowSystem("WhereIsMyHead");
+        this.managementWindow = null!;
         this.mainWindow = new MainWindow(
-            this.configuration, this.renderHooks, this.renderControl, hotkeys, this.telemetry, this.dtr, this.logBuffer);
+            this.configuration,
+            this.renderHooks,
+            this.coordinator,
+            this.hotkeys,
+            this.telemetry,
+            this.logBuffer,
+            tab => this.managementWindow.OpenSettings(tab),
+            tab => this.managementWindow.OpenDiagnostics(tab),
+            this.ApplyGame2DOffWithConfirm);
+        this.dtr = new DtrVramEntry(this.telemetry, this.coordinator, this.configuration, this.mainWindow.Toggle);
+        this.managementWindow = new ManagementWindow(
+            this.configuration,
+            this.renderHooks,
+            this.coordinator,
+            this.hotkeys,
+            this.telemetry,
+            this.dtr,
+            this.logBuffer);
+
+        this.windowSystem.AddWindow(this.mainWindow);
+        this.windowSystem.AddWindow(this.managementWindow);
+
         this.recoveryBar = new RecoveryBar(
             this.configuration,
-            this.renderControl,
+            this.coordinator,
+            this.hotkeys,
             this.mainWindow.Toggle,
             () => ClientState.IsLoggedIn);
+        this.confirmationWindow = new Game2DConfirmationWindow(
+            this.configuration,
+            this.coordinator,
+            this.confirmationState,
+            this.logBuffer);
         this.loginLifecycle = new LoginLifecycleController(
             new DalamudLoginLifecycleSource(ClientState),
             this.renderHooks,
             this.configuration,
             this.lifetimeCts.Token,
             this.mainWindow.Open,
-            this.logBuffer.Push);
+            this.logBuffer.Push,
+            this.coordinator);
 
         Commands.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
             HelpMessage = UiText.CommandHelp,
         });
 
-        uiBuilder.OpenConfigUi += this.mainWindow.Open;
+        Framework.Update += this.OnFrameworkUpdate;
+        ClientState.CfPop += this.OnCfPop;
+        uiBuilder.OpenConfigUi += this.OpenConfigUi;
         uiBuilder.OpenMainUi += this.mainWindow.Open;
         uiBuilder.Draw += this.DrawUi;
-        uiBuilder.HideUi += this.mainWindow.ResetHotkeyInput;
+        uiBuilder.HideUi += this.hotkeys.ResetInput;
 
         this.logBuffer.Push("Plugin loaded.");
         _ = this.InitializeAsync();
@@ -101,27 +163,134 @@ public sealed class Plugin : IDalamudPlugin
         this.disposed = true;
         this.lifetimeCts.Cancel();
 
-        PluginServices.Commands.RemoveHandler(CommandName);
-        PluginServices.UiBuilder.OpenConfigUi -= this.mainWindow.Open;
+        Commands.RemoveHandler(CommandName);
+        Framework.Update -= this.OnFrameworkUpdate;
+        ClientState.CfPop -= this.OnCfPop;
+        PluginServices.UiBuilder.OpenConfigUi -= this.OpenConfigUi;
         PluginServices.UiBuilder.OpenMainUi -= this.mainWindow.Open;
         PluginServices.UiBuilder.Draw -= this.DrawUi;
-        PluginServices.UiBuilder.HideUi -= this.mainWindow.ResetHotkeyInput;
+        PluginServices.UiBuilder.HideUi -= this.hotkeys.ResetInput;
 
+        this.windowSystem.RemoveAllWindows();
         this.loginLifecycle.Dispose();
         this.dtr.Dispose();
+        this.coordinator.Dispose();
         this.telemetry.Dispose();
         this.renderHooks.SetPolicy(RenderPolicy.AllEnabled);
         this.renderHooks.Dispose();
-        this.configuration.Save();
+        // Multi-client safety: never unconditionally call configuration.Save() in Dispose().
         this.lifetimeCts.Dispose();
     }
 
     private bool IsAlive => !this.disposed && !this.lifetimeCts.IsCancellationRequested;
 
+    private void OpenConfigUi() => this.managementWindow.OpenSettings(SettingsTab.General);
+
+    private void OnFrameworkUpdate(IFramework framework)
+    {
+        _ = framework;
+        if (!this.IsAlive)
+            return;
+
+        var now = DateTime.UtcNow;
+        this.hotkeys.Update();
+        this.confirmationWindow.Tick(now);
+
+        if (this.timerCheckWatch.Elapsed >= TimeSpan.FromSeconds(1))
+        {
+            this.timerCheckWatch.Restart();
+            this.coordinator.TickExpiries(now);
+        }
+
+        var decision = this.coordinator.CurrentDecision;
+        var disableHide = RecoveryVisibilityPolicy.ShouldDisableCutsceneAndUserUiHide(
+            in decision,
+            this.confirmationState.IsActive);
+        var uiBuilder = PluginServices.UiBuilder;
+        uiBuilder.DisableCutsceneUiHide = disableHide;
+        uiBuilder.DisableUserUiHide = disableHide;
+    }
+
+    private void OnCfPop(Lumina.Excel.Sheets.ContentFinderCondition duty)
+    {
+        _ = duty;
+        if (!this.IsAlive)
+            return;
+
+        this.coordinator.NotifyDutyPop(DateTime.UtcNow);
+        this.recoveryBar.ShowAlert(DutyPopAlertText, PolicyResolver.DutyPopSafetyWindow);
+
+        try
+        {
+            NotificationManager.AddNotification(new Notification
+            {
+                Title = "Where Is My Head",
+                Content = DutyPopAlertText + ".",
+                Type = NotificationType.Warning,
+                InitialDuration = TimeSpan.FromSeconds(10),
+                RespectUiHidden = false,
+            });
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Failed to post DutyPop notification.");
+        }
+    }
+
     private void DrawUi()
     {
-        this.mainWindow.Draw();
-        this.recoveryBar.Draw();
+        if (this.disposed)
+            return;
+
+        try
+        {
+            this.recoveryBar.Draw();
+        }
+        catch (Exception ex)
+        {
+            this.LogDrawError("RecoveryBar", ex);
+        }
+
+        try
+        {
+            this.confirmationWindow.Draw();
+        }
+        catch (Exception ex)
+        {
+            this.LogDrawError("Game2DConfirmationWindow", ex);
+        }
+
+        try
+        {
+            this.windowSystem.Draw();
+        }
+        catch (Exception ex)
+        {
+            this.LogDrawError("WindowSystem", ex);
+        }
+    }
+
+    private void LogDrawError(string surface, Exception ex)
+    {
+        var now = DateTime.UtcNow;
+        if (now - this.lastDrawErrorLogUtc < DrawErrorLogInterval)
+            return;
+
+        this.lastDrawErrorLogUtc = now;
+        Log.Error(ex, "Unhandled exception while drawing {Surface}.", surface);
+        this.logBuffer.Push($"[UI] Draw error in {surface}: {ex.GetType().Name}: {ex.Message}");
+    }
+
+    private void ApplyGame2DOffWithConfirm(Action applyAction)
+    {
+        applyAction();
+
+        var shouldConfirm = !this.configuration.HasConfirmedGame2DOffOnce && this.configuration.ConfirmGame2DOff;
+        if (shouldConfirm && !this.coordinator.CurrentDecision.Game2DUi.Enabled)
+        {
+            this.confirmationState.Start(DateTime.UtcNow);
+            this.logBuffer.Push("[Policy] Started 15s confirmation countdown for Game 2D UI OFF.");
+        }
     }
 
     private async Task InitializeAsync()
@@ -158,27 +327,121 @@ public sealed class Plugin : IDalamudPlugin
             case CommandKind.ToggleWindow:
                 this.mainWindow.Toggle();
                 break;
+
+            case CommandKind.Config:
+                this.managementWindow.OpenSettings(SettingsTab.General);
+                break;
+
+            case CommandKind.Diagnostics:
+                this.managementWindow.OpenDiagnostics(DiagnosticsTab.Hooks);
+                break;
+
+            case CommandKind.Status:
+            {
+                var d = this.coordinator.CurrentDecision;
+                var preset = RenderPolicy.PresetLabel(d.EffectivePolicy.MatchPreset());
+                Chat.Print(
+                    $"Status: {DiagnosticPresentation.OverallStatusLabel(d.Status)} ({preset}) | " +
+                    $"3D {DiagnosticPresentation.OnOff(d.World3D.Enabled)}, " +
+                    $"WorldUI {DiagnosticPresentation.OnOff(d.WorldSpaceUi.Enabled)}, " +
+                    $"2D {DiagnosticPresentation.OnOff(d.Game2DUi.Enabled)} | " +
+                    $"Auto: {(this.configuration.Automation?.Enabled == true ? "ON" : "OFF")}.",
+                    ChatTag);
+                break;
+            }
+
+            case CommandKind.SetPreset:
+            {
+                if (parsed.Preset == RenderPreset.Blackout && this.coordinator.CurrentDecision.Game2DUi.Enabled)
+                    this.ApplyGame2DOffWithConfirm(() => this.coordinator.SetPreset(parsed.Preset, "command"));
+                else
+                    this.coordinator.SetPreset(parsed.Preset, "command");
+                Chat.Print($"Preset set to {RenderPolicy.PresetLabel(parsed.Preset)}.", ChatTag);
+                break;
+            }
+
             case CommandKind.SetArea:
             {
-                var enabled = parsed.Mode == SwitchMode.Toggle
-                    ? this.renderControl.Toggle(parsed.Area, "command")
-                    : this.SetArea(parsed.Area, parsed.Mode == SwitchMode.On);
+                bool enabled;
+                if (parsed.Mode == SwitchMode.Toggle)
+                {
+                    var current = this.coordinator.CurrentDecision.For(parsed.Area).Enabled;
+                    enabled = !current;
+                }
+                else
+                {
+                    enabled = parsed.Mode == SwitchMode.On;
+                }
+
+                if (parsed.Area == RenderArea.Game2DUi && !enabled)
+                    this.ApplyGame2DOffWithConfirm(() => this.coordinator.SetManualArea(RenderArea.Game2DUi, false, "command"));
+                else
+                    this.coordinator.SetManualArea(parsed.Area, enabled, "command");
+
                 Chat.Print($"{RenderPolicy.Label(parsed.Area)} {(enabled ? "ON" : "OFF")}.", ChatTag);
                 break;
             }
 
             case CommandKind.SetAll:
             {
-                var enabled = parsed.Mode == SwitchMode.On;
-                this.renderControl.SetAll(enabled, "command");
-                Chat.Print($"All rendering {(enabled ? "ON" : "OFF")}.", ChatTag);
+                if (parsed.Mode == SwitchMode.On)
+                {
+                    this.coordinator.RestoreAllTemporary(source: "command");
+                    Chat.Print("All rendering temporarily ON (saved defaults preserved).", ChatTag);
+                }
+                else
+                {
+                    if (this.coordinator.CurrentDecision.Game2DUi.Enabled)
+                        this.ApplyGame2DOffWithConfirm(() => this.coordinator.SetPreset(RenderPreset.Blackout, "command"));
+                    else
+                        this.coordinator.SetPreset(RenderPreset.Blackout, "command");
+                    Chat.Print("All rendering OFF (Blackout).", ChatTag);
+                }
+
+                break;
+            }
+
+            case CommandKind.Restore:
+                this.coordinator.RestoreAllTemporary(source: "command");
+                Chat.Print("Temporary restore ON (saved defaults preserved).", ChatTag);
+                break;
+
+            case CommandKind.Resume:
+                this.coordinator.ResumeSaving("command");
+                Chat.Print("Resumed saving policy.", ChatTag);
+                break;
+
+            case CommandKind.Pause:
+            {
+                TimeSpan? duration = parsed.PauseMinutes is { } m ? TimeSpan.FromMinutes(m) : null;
+                this.coordinator.RestoreAllTemporary(duration, "command");
+                Chat.Print(
+                    duration is { } d
+                        ? $"Saving paused for {d.TotalMinutes:0}m."
+                        : "Saving paused until resumed.",
+                    ChatTag);
+                break;
+            }
+
+            case CommandKind.SetAutomation:
+            {
+                var current = this.configuration.Automation?.Enabled ?? false;
+                var next = parsed.Mode switch
+                {
+                    SwitchMode.On => true,
+                    SwitchMode.Off => false,
+                    _ => !current,
+                };
+                this.coordinator.SetAutomationEnabled(next, "command");
+                Chat.Print($"Auto-saving {(next ? "ON" : "OFF")}.", ChatTag);
                 break;
             }
 
             case CommandKind.ApplySaved:
-                this.renderControl.ApplySaved("command");
+                this.coordinator.ApplySaved("command");
                 Chat.Print("Saved rendering settings applied.", ChatTag);
                 break;
+
             case CommandKind.Trim:
             {
                 var requested = this.telemetry.RequestTrim(out var message);
@@ -196,11 +459,5 @@ public sealed class Plugin : IDalamudPlugin
                 Chat.Print(PluginCommand.Usage, ChatTag);
                 break;
         }
-    }
-
-    private bool SetArea(RenderArea area, bool enabled)
-    {
-        this.renderControl.Set(area, enabled, "command");
-        return enabled;
     }
 }

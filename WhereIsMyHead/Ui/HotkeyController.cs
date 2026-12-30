@@ -17,7 +17,7 @@ internal sealed class HotkeyController
 
     private readonly Configuration configuration;
     private readonly IKeyState keyState;
-    private readonly RenderControl renderControl;
+    private readonly RenderPolicyCoordinator coordinator;
     private readonly PluginLogBuffer log;
     private readonly HashSet<VirtualKey> keysHeldAtCaptureStart = [];
     // 시작 직후 이미 눌려 있던 키로 오작동하지 않게 눌린 상태로 시작한다.
@@ -25,11 +25,15 @@ internal sealed class HotkeyController
     private VirtualKey[]? recordableKeys;
     private bool recordingDrawn;
 
-    public HotkeyController(Configuration configuration, IKeyState keyState, RenderControl renderControl, PluginLogBuffer log)
+    public HotkeyController(
+        Configuration configuration,
+        IKeyState keyState,
+        RenderPolicyCoordinator coordinator,
+        PluginLogBuffer log)
     {
         this.configuration = configuration;
         this.keyState = keyState;
-        this.renderControl = renderControl;
+        this.coordinator = coordinator;
         this.log = log;
     }
 
@@ -49,12 +53,23 @@ internal sealed class HotkeyController
         VirtualKey.CONTROL or VirtualKey.LCONTROL or VirtualKey.RCONTROL or
         VirtualKey.MENU or VirtualKey.LMENU or VirtualKey.RMENU or VirtualKey.LWIN or VirtualKey.RWIN);
 
-    public HotkeyBinding Get(HotkeyAction action) => action switch
+    public HotkeyBinding Get(HotkeyAction action)
     {
-        HotkeyAction.ToggleWorld3D => new(this.configuration.World3DHotkey, this.configuration.World3DHotkeyModifiers),
-        HotkeyAction.RestoreAll => new(this.configuration.RestoreAllHotkey, this.configuration.RestoreAllHotkeyModifiers),
-        _ => HotkeyBinding.None,
-    };
+        var keyName = action.ToString();
+        if (this.configuration.Hotkeys is not null &&
+            this.configuration.Hotkeys.TryGetValue(keyName, out var entry) &&
+            entry is not null)
+        {
+            return new(entry.Key, entry.Modifiers);
+        }
+
+        return action switch
+        {
+            HotkeyAction.ToggleWorld3D => new(this.configuration.World3DHotkey, this.configuration.World3DHotkeyModifiers),
+            HotkeyAction.RestoreAll => new(this.configuration.RestoreAllHotkey, this.configuration.RestoreAllHotkeyModifiers),
+            _ => HotkeyBinding.None,
+        };
+    }
 
     public string Describe(HotkeyAction action) => this.Get(action).Format(key => key.GetFancyName());
 
@@ -74,7 +89,7 @@ internal sealed class HotkeyController
         Array.Fill(this.wasDown, true);
     }
 
-    // 플러그인 창을 닫아도 단축키 입력은 계속 처리한다.
+    // Framework.Update에서 호출되어 UI 숨김·컷신·렌더 오류 상황에서도 단축키가 동작한다.
     public void Update()
     {
         foreach (var action in Actions)
@@ -153,6 +168,21 @@ internal sealed class HotkeyController
 
     private void Save(HotkeyAction action, HotkeyBinding binding)
     {
+        this.configuration.Hotkeys ??= new Dictionary<string, SerializedHotkeyBinding>();
+        if (binding.IsSet)
+        {
+            this.configuration.Hotkeys[action.ToString()] = new SerializedHotkeyBinding
+            {
+                Key = binding.Key,
+                Modifiers = binding.Modifiers,
+            };
+        }
+        else
+        {
+            this.configuration.Hotkeys.Remove(action.ToString());
+        }
+
+        // Keep legacy v1 fields in sync for backwards compatibility.
         switch (action)
         {
             case HotkeyAction.ToggleWorld3D:
@@ -195,7 +225,7 @@ internal sealed class HotkeyController
 
         // Game 2D UI가 꺼져 있으면 채팅 입력창이 보이지 않아 포커스를 풀 수 없으므로,
         // 전부 복구 단축키만은 게임 텍스트 입력 상태와 관계없이 동작한다.
-        if (action == HotkeyAction.RestoreAll && !this.renderControl.RuntimePolicy.Game2DUiEnabled)
+        if (action == HotkeyAction.RestoreAll && !this.coordinator.CurrentDecision.Game2DUi.Enabled)
             return true;
 
         var atkModule = RaptureAtkModule.Instance();
@@ -209,10 +239,10 @@ internal sealed class HotkeyController
         switch (action)
         {
             case HotkeyAction.ToggleWorld3D:
-                this.renderControl.Toggle(RenderArea.World3D, "hotkey");
+                this.coordinator.ToggleManualArea(RenderArea.World3D, "hotkey");
                 break;
             case HotkeyAction.RestoreAll:
-                this.renderControl.SetAll(true, "hotkey");
+                this.coordinator.RestoreAllTemporary(source: "hotkey");
                 break;
         }
     }

@@ -63,6 +63,7 @@ internal sealed class LoginLifecycleController : IDisposable
     private readonly CancellationToken token;
     private readonly Action? openWindow;
     private readonly Action<string>? activity;
+    private readonly RenderPolicyCoordinator? coordinator;
     private bool started;
     private bool disposed;
 
@@ -72,7 +73,8 @@ internal sealed class LoginLifecycleController : IDisposable
         IRuntimeConfiguration config,
         CancellationToken token,
         Action? openWindow = null,
-        Action<string>? activity = null)
+        Action<string>? activity = null,
+        RenderPolicyCoordinator? coordinator = null)
     {
         this.source = source;
         this.renderHooks = renderHooks;
@@ -80,6 +82,7 @@ internal sealed class LoginLifecycleController : IDisposable
         this.token = token;
         this.openWindow = openWindow;
         this.activity = activity;
+        this.coordinator = coordinator;
     }
 
     public void Start()
@@ -94,6 +97,8 @@ internal sealed class LoginLifecycleController : IDisposable
 
         if (this.source.IsLoggedIn)
             this.ApplyLoggedInPolicy();
+        else
+            this.coordinator?.MarkLoggedIn(false);
     }
 
     public void Dispose()
@@ -131,7 +136,10 @@ internal sealed class LoginLifecycleController : IDisposable
         if (!this.IsAlive)
             return;
 
-        this.renderHooks.SetPolicy(RenderPolicy.AllEnabled);
+        if (this.coordinator is not null)
+            this.coordinator.MarkLoggedIn(false);
+        else
+            this.renderHooks.SetPolicy(RenderPolicy.AllEnabled);
         this.renderHooks.ResetObservation();
         this.activity?.Invoke("[Lifecycle] Logged out; runtime rendering enabled. Saved settings retained.");
     }
@@ -153,7 +161,14 @@ internal sealed class LoginLifecycleController : IDisposable
             return;
 
         this.renderHooks.InstallIfNeeded();
-        if (this.config.AutoApplyAfterLogin)
+        if (this.coordinator is not null)
+        {
+            this.coordinator.MarkLoggedIn(true);
+            this.activity?.Invoke(this.config.AutoApplyAfterLogin
+                ? "[Lifecycle] Logged in; saved rendering settings applied."
+                : "[Lifecycle] Logged in; automatic apply disabled. Runtime policy retained.");
+        }
+        else if (this.config.AutoApplyAfterLogin)
         {
             this.renderHooks.SetPolicy(RenderPolicy.FromConfiguration(this.config));
             this.activity?.Invoke("[Lifecycle] Logged in; saved rendering settings applied.");

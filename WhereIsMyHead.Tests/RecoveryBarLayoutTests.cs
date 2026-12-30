@@ -34,6 +34,35 @@ public sealed class RecoveryBarLayoutTests
         Assert.True(hovered > idle);
     }
 
+    [Fact]
+    public void ResolveTargetAlpha_PrioritizesAlertOverHoverAndIdle()
+    {
+        Assert.Equal(RecoveryBarLayout.IdleAlpha, RecoveryBarLayout.ResolveTargetAlpha(hovered: false, hasAlert: false));
+        Assert.Equal(RecoveryBarLayout.HoverAlpha, RecoveryBarLayout.ResolveTargetAlpha(hovered: true, hasAlert: false));
+        Assert.Equal(RecoveryBarLayout.AlertAlpha, RecoveryBarLayout.ResolveTargetAlpha(hovered: false, hasAlert: true));
+        Assert.Equal(RecoveryBarLayout.AlertAlpha, RecoveryBarLayout.ResolveTargetAlpha(hovered: true, hasAlert: true));
+    }
+
+    [Fact]
+    public void StepAlpha_LerpsSmoothlyAndSkipsWhenReducedMotion()
+    {
+        var reduced = RecoveryBarLayout.StepAlpha(RecoveryBarLayout.IdleAlpha, RecoveryBarLayout.HoverAlpha, 0.016f, reducedMotion: true);
+        Assert.Equal(RecoveryBarLayout.HoverAlpha, reduced);
+
+        var mid = RecoveryBarLayout.StepAlpha(RecoveryBarLayout.IdleAlpha, RecoveryBarLayout.HoverAlpha, 0.05f, reducedMotion: false);
+        Assert.True(mid > RecoveryBarLayout.IdleAlpha && mid < RecoveryBarLayout.HoverAlpha);
+
+        var done = RecoveryBarLayout.StepAlpha(RecoveryBarLayout.IdleAlpha, RecoveryBarLayout.HoverAlpha, 0.25f, reducedMotion: false);
+        Assert.Equal(RecoveryBarLayout.HoverAlpha, done);
+    }
+
+    [Fact]
+    public void BuildIdleLabel_IncludesDuration()
+    {
+        Assert.Equal("WIMH · UI off · 00:00", RecoveryBarLayout.BuildIdleLabel(null));
+        Assert.Equal("WIMH · UI off · 02:15", RecoveryBarLayout.BuildIdleLabel(TimeSpan.FromSeconds(135)));
+    }
+
     [Theory]
     [InlineData((int)RecoveryBarCorner.BottomRight, 100f, 50f, 1920f, 1080f, 16f, 2004f, 1114f, 1f, 1f)]
     [InlineData((int)RecoveryBarCorner.BottomLeft, 100f, 50f, 1920f, 1080f, 16f, 116f, 1114f, 0f, 1f)]

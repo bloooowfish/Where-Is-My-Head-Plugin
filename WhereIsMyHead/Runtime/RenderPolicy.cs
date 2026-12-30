@@ -7,6 +7,15 @@ internal enum RenderArea
     World3D,
 }
 
+internal enum RenderPreset
+{
+    Full,
+    Eco3D,
+    UiOnly,
+    Blackout,
+    Custom,
+}
+
 internal readonly record struct RenderPolicy(
     bool Game2DUiEnabled,
     bool WorldSpaceUiEnabled,
@@ -23,6 +32,24 @@ internal readonly record struct RenderPolicy(
         configuration.Game2DUiEnabled,
         configuration.WorldSpaceUiEnabled,
         configuration.World3DEnabled);
+
+    public static RenderPolicy FromPreset(RenderPreset preset) => preset switch
+    {
+        RenderPreset.Full => new(true, true, true),
+        RenderPreset.Eco3D => new(true, true, false),
+        RenderPreset.UiOnly => new(true, false, false),
+        RenderPreset.Blackout => new(false, false, false),
+        _ => AllEnabled,
+    };
+
+    public RenderPreset MatchPreset() => (this.Game2DUiEnabled, this.WorldSpaceUiEnabled, this.World3DEnabled) switch
+    {
+        (true, true, true) => RenderPreset.Full,
+        (true, true, false) => RenderPreset.Eco3D,
+        (true, false, false) => RenderPreset.UiOnly,
+        (false, false, false) => RenderPreset.Blackout,
+        _ => RenderPreset.Custom,
+    };
 
     public bool IsEnabled(RenderArea area) => area switch
     {
@@ -46,5 +73,15 @@ internal readonly record struct RenderPolicy(
         RenderArea.WorldSpaceUi => "World-space UI",
         RenderArea.World3D => "3D world",
         _ => area.ToString(),
+    };
+
+    public static string PresetLabel(RenderPreset preset) => preset switch
+    {
+        RenderPreset.Full => "Full",
+        RenderPreset.Eco3D => "Eco (3D OFF)",
+        RenderPreset.UiOnly => "UI Only",
+        RenderPreset.Blackout => "Blackout",
+        RenderPreset.Custom => "Custom",
+        _ => preset.ToString(),
     };
 }

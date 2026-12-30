@@ -17,6 +17,8 @@ internal static class RecoveryBarLayout
 {
     public const float IdleAlpha = 0.45f;
     public const float HoverAlpha = 0.96f;
+    public const float AlertAlpha = 1.00f;
+    public const float FadeDurationSeconds = 0.15f;
     public const float DefaultMargin = 16f;
 
     public static readonly string[] CornerLabels =
@@ -40,6 +42,28 @@ internal static class RecoveryBarLayout
 
     public static float ResolveAlpha(bool hovered) =>
         hovered ? HoverAlpha : IdleAlpha;
+
+    public static float ResolveTargetAlpha(bool hovered, bool hasAlert) =>
+        hasAlert ? AlertAlpha : (hovered ? HoverAlpha : IdleAlpha);
+
+    public static float StepAlpha(float currentAlpha, float targetAlpha, float deltaSeconds, bool reducedMotion)
+    {
+        if (reducedMotion || deltaSeconds <= 0f)
+            return targetAlpha;
+
+        var maxStep = MathF.Abs(AlertAlpha - IdleAlpha) * (deltaSeconds / FadeDurationSeconds);
+        var diff = targetAlpha - currentAlpha;
+        if (MathF.Abs(diff) <= maxStep)
+            return targetAlpha;
+
+        return currentAlpha + MathF.Sign(diff) * maxStep;
+    }
+
+    public static string BuildIdleLabel(TimeSpan? savingElapsed)
+    {
+        var duration = savingElapsed is { } e ? DiagnosticPresentation.FormatDuration(e) : "00:00";
+        return $"WIMH · UI off · {duration}";
+    }
 
     public static RecoveryBarPlacement ComputePlacement(
         RecoveryBarCorner corner,

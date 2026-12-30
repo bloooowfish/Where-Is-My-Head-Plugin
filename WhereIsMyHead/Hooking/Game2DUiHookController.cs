@@ -22,6 +22,8 @@ internal sealed unsafe class Game2DUiHookController : IRenderHookController, IDi
             new(InstallState.NotScanned, PolicyState.Enabled, DiagnosticCode.None), activity);
     }
 
+    public event Action<HookStatus>? StatusChanged;
+
     public HookStatus Status
     {
         get { lock (this.gate) return this.diagnostics.Status; }
@@ -57,16 +59,21 @@ internal sealed unsafe class Game2DUiHookController : IRenderHookController, IDi
             PluginServices.Log.Information("Game2DUI resolver: {Diagnostics}", decision.Diagnostics);
             if (decision.State != InstallState.Resolved || decision.Address == 0)
             {
+                HookStatus failPrev;
+                HookStatus failNext;
                 lock (this.gate)
                 {
-                    this.diagnostics.SetStatus(this.diagnostics.Status with
+                    failPrev = this.diagnostics.Status;
+                    failNext = failPrev with
                     {
                         InstallState = decision.State,
                         DiagnosticCode = decision.DiagnosticCode,
-                    });
+                    };
+                    this.diagnostics.SetStatus(failNext);
                     this.diagnostics.RecordError(decision.DiagnosticCode, decision.Diagnostics);
                 }
 
+                this.RaiseStatusChanged(failPrev, failNext);
                 return;
             }
 
@@ -85,6 +92,8 @@ internal sealed unsafe class Game2DUiHookController : IRenderHookController, IDi
             }
 
             var disposeAfterUnlock = false;
+            HookStatus prev = default;
+            HookStatus next = default;
             lock (this.gate)
             {
                 if (this.disposed)
@@ -97,16 +106,20 @@ internal sealed unsafe class Game2DUiHookController : IRenderHookController, IDi
                     this.detour = localDetour;
                     this.hook = localHook;
                     this.original = localOriginal;
-                    this.diagnostics.SetStatus(this.diagnostics.Status with
+                    prev = this.diagnostics.Status;
+                    next = prev with
                     {
                         InstallState = InstallState.Armed,
                         DiagnosticCode = DiagnosticCode.None,
-                    });
+                    };
+                    this.diagnostics.SetStatus(next);
                 }
             }
 
             if (disposeAfterUnlock)
                 localHook.Dispose();
+            else
+                this.RaiseStatusChanged(prev, next);
         }
         catch (Exception ex)
         {
@@ -121,63 +134,88 @@ internal sealed unsafe class Game2DUiHookController : IRenderHookController, IDi
 
     public void SetPolicy(RenderPolicy policy)
     {
+        if (this.SetPolicyCore(policy, out var prev, out var next))
+            this.RaiseStatusChanged(prev, next);
+    }
+
+    internal bool SetPolicyCore(RenderPolicy policy, out HookStatus prev, out HookStatus next)
+    {
         lock (this.gate)
         {
-            this.diagnostics.SetStatus(this.diagnostics.Status with
+            prev = this.diagnostics.Status;
+            next = prev with
             {
                 PolicyState = policy.Game2DUiEnabled ? PolicyState.Enabled : PolicyState.DisabledByPolicy,
-            });
+            };
+            this.diagnostics.SetStatus(next);
+            return prev != next;
         }
     }
 
     public void ResetObservation()
     {
+        HookStatus prev;
+        HookStatus next;
         lock (this.gate)
         {
             if (this.disposed)
                 return;
 
-            this.ResetObservationCore();
+            (prev, next) = this.ResetObservationCore();
         }
+
+        this.RaiseStatusChanged(prev, next);
     }
 
     public bool RecoverQuarantined()
     {
+        HookStatus prev;
+        HookStatus next;
         lock (this.gate)
         {
             // 정상(Armed)이거나 설치 실패 상태는 건드리지 않고, 런타임 격리만 지역 이동 때 재시도한다.
             if (this.disposed || (!this.faulted && !this.diagnostics.Status.IsRuntimeQuarantined))
                 return false;
 
-            this.ResetObservationCore();
-            return true;
+            (prev, next) = this.ResetObservationCore();
         }
+
+        this.RaiseStatusChanged(prev, next);
+        return true;
     }
 
-    private void ResetObservationCore()
+    private (HookStatus Prev, HookStatus Next) ResetObservationCore()
     {
         this.faulted = false;
-        this.diagnostics.SetStatus(this.diagnostics.Status with
+        var prev = this.diagnostics.Status;
+        var next = prev with
         {
             InstallState = this.hook is null ? InstallState.NotScanned : InstallState.Armed,
             DiagnosticCode = DiagnosticCode.None,
-        });
+        };
+        this.diagnostics.SetStatus(next);
+        return (prev, next);
     }
 
     public void Dispose()
     {
         Hook<UIModule.Delegates.Draw2D>? localHook;
+        HookStatus prev;
+        HookStatus next;
         lock (this.gate)
         {
             if (this.disposed)
                 return;
 
             this.disposed = true;
-            this.diagnostics.SetStatus(this.diagnostics.Status with { PolicyState = PolicyState.Enabled });
+            prev = this.diagnostics.Status;
+            next = prev with { PolicyState = PolicyState.Enabled };
+            this.diagnostics.SetStatus(next);
             localHook = this.hook;
             this.hook = null;
         }
 
+        this.RaiseStatusChanged(prev, next);
         localHook?.Dispose();
     }
 
@@ -187,22 +225,28 @@ internal sealed unsafe class Game2DUiHookController : IRenderHookController, IDi
         try
         {
             var skip = false;
+            HookStatus prev = default;
+            HookStatus next = default;
             lock (this.gate)
             {
                 // 해제 중이거나 격리된 훅은 상태를 덮어쓰지 않고 원본만 호출한다.
                 if (!this.disposed && !this.faulted)
                 {
                     this.diagnostics.RecordCall();
-                    this.diagnostics.SetStatus(this.diagnostics.Status with
+                    prev = this.diagnostics.Status;
+                    next = prev with
                     {
                         InstallState = InstallState.Armed,
                         DiagnosticCode = DiagnosticCode.None,
-                    });
-                    skip = this.diagnostics.Status.ShouldSkipGame2DUiDraw;
+                    };
+                    this.diagnostics.SetStatus(next);
+                    skip = next.ShouldSkipGame2DUiDraw;
                     if (skip)
                         this.diagnostics.RecordSuppression();
                 }
             }
+
+            this.RaiseStatusChanged(prev, next);
 
             if (!skip)
             {
@@ -220,17 +264,42 @@ internal sealed unsafe class Game2DUiHookController : IRenderHookController, IDi
 
     private void Quarantine(DiagnosticCode code, Exception ex)
     {
+        HookStatus prev;
+        HookStatus next;
         lock (this.gate)
         {
             if (code == DiagnosticCode.DetourException)
                 this.faulted = true;
             if (this.diagnostics.RecordError(code, $"{ex.GetType().Name}: {ex.Message}"))
                 PluginServices.Log.Error(ex, "Game2DUI hook quarantined: {Code}", code);
-            this.diagnostics.SetStatus(this.diagnostics.Status with
+            prev = this.diagnostics.Status;
+            next = prev with
             {
                 InstallState = InstallState.Quarantined,
                 DiagnosticCode = code,
-            });
+            };
+            this.diagnostics.SetStatus(next);
+        }
+
+        this.RaiseStatusChanged(prev, next);
+    }
+
+    internal void RaiseStatusChanged(HookStatus previous, HookStatus current)
+    {
+        if (previous == current)
+            return;
+
+        var handler = this.StatusChanged;
+        if (handler is null)
+            return;
+
+        try
+        {
+            handler(current);
+        }
+        catch
+        {
+            // Listener faults must never quarantine a healthy render hook.
         }
     }
 }

@@ -10,6 +10,14 @@ internal enum CommandKind
     ApplySaved,
     Trim,
     Help,
+    SetPreset,
+    Restore,
+    Resume,
+    Pause,
+    SetAutomation,
+    Status,
+    Config,
+    Diagnostics,
 }
 
 internal enum SwitchMode
@@ -24,13 +32,15 @@ internal readonly record struct PluginCommand(
     CommandKind Kind,
     RenderArea Area = RenderArea.World3D,
     SwitchMode Mode = SwitchMode.Toggle,
-    string? Error = null)
+    string? Error = null,
+    RenderPreset Preset = RenderPreset.Full,
+    int? PauseMinutes = null)
 {
     public const string Usage =
         "/wimh: toggle the window. " +
-        "/wimh 3d|2d|worldui [on|off|toggle]: switch one area. " +
-        "/wimh all [on|off]: switch every area (default on). " +
-        "/wimh apply: apply saved settings. /wimh trim: request DXGI Trim.";
+        "/wimh 3d|2d|worldui [on|off|toggle] | mode full|3doff|eco|ui|blackout | " +
+        "all [on|off] | restore | resume | pause [minutes] | auto [on|off|toggle] | " +
+        "apply | status | config | diag | trim | help.";
 
     public static PluginCommand Parse(string? arguments)
     {
@@ -48,6 +58,54 @@ internal readonly record struct PluginCommand(
                 return NoArguments(parts, CommandKind.ApplySaved);
             case "trim":
                 return NoArguments(parts, CommandKind.Trim);
+            case "restore":
+                return NoArguments(parts, CommandKind.Restore);
+            case "resume":
+                return NoArguments(parts, CommandKind.Resume);
+            case "status":
+                return NoArguments(parts, CommandKind.Status);
+            case "config":
+                return NoArguments(parts, CommandKind.Config);
+            case "diag":
+                return NoArguments(parts, CommandKind.Diagnostics);
+            case "pause":
+            {
+                if (parts.Length == 1)
+                    return new(CommandKind.Pause);
+                if (parts.Length > 2)
+                    return Invalid($"Too many arguments: {string.Join(' ', parts)}");
+                if (!int.TryParse(parts[1], out var minutes) || minutes < 1 || minutes > 1440)
+                    return Invalid($"'pause' accepts whole minutes from 1 to 1440, not '{parts[1]}'.");
+                return new(CommandKind.Pause, PauseMinutes: minutes);
+            }
+
+            case "auto":
+            {
+                if (parts.Length > 2)
+                    return Invalid($"Too many arguments: {string.Join(' ', parts)}");
+                var autoMode = parts.Length == 2 ? ParseMode(parts[1]) : SwitchMode.Toggle;
+                if (autoMode is null)
+                    return Invalid($"'auto' accepts on, off or toggle, not '{parts[1]}'.");
+                return new(CommandKind.SetAutomation, Mode: autoMode.Value);
+            }
+
+            case "mode":
+            {
+                if (parts.Length != 2)
+                    return Invalid("'mode' requires one preset: full, 3doff, eco, ui, or blackout.");
+                RenderPreset? preset = parts[1].ToLowerInvariant() switch
+                {
+                    "full" => RenderPreset.Full,
+                    "3doff" or "eco" => RenderPreset.Eco3D,
+                    "ui" => RenderPreset.UiOnly,
+                    "blackout" => RenderPreset.Blackout,
+                    _ => null,
+                };
+                return preset is null
+                    ? Invalid($"Unknown mode '{parts[1]}'. Expected full, 3doff, eco, ui, or blackout.")
+                    : new(CommandKind.SetPreset, Preset: preset.Value);
+            }
+
             case "all":
             {
                 if (parts.Length > 2)

@@ -87,7 +87,7 @@ internal static unsafe class WorldSpaceUiCandidateResolver
             loopOk);
     }
 
-    private static WorldSpaceUiFacts CollectFacts(
+    internal static WorldSpaceUiFacts CollectFacts(
         nint bodyAddress,
         nint textStart,
         nint textEnd,
@@ -103,17 +103,29 @@ internal static unsafe class WorldSpaceUiCandidateResolver
             return default;
 
         var bytes = new ReadOnlySpan<byte>((void*)bodyAddress, scanSize);
-        var hasZeroingBlock =
-            InternalHookSupport.ContainsDword(bytes, 0x00014CD8u) &&
-            InternalHookSupport.ContainsDword(bytes, 0x00014E70u) &&
-            InternalHookSupport.ContainsDword(bytes, 0x00017428u);
         var hasUpdateCall = HasForwardTextCall(bodyAddress, textStart, textEnd, bytes[..Math.Min(bytes.Length, 0x80)]);
-        ReadOnlySpan<byte> fieldMarkerLoopLimit = stackalloc byte[] { 0x83, 0xFE, 0x08, 0x72 };
+        return CollectFacts(bytes, hasUpdateCall);
+    }
+
+    internal static WorldSpaceUiFacts CollectFacts(ReadOnlySpan<byte> bytes, bool hasUpdateGameObjectsCall)
+    {
+        var hasZeroingBlock =
+            InternalHookSupport.ContainsDword(bytes, WorldSpaceUiSignatures.SortedObjectInfoCountOffset) &&
+            InternalHookSupport.ContainsDword(bytes, WorldSpaceUiSignatures.NamePlateObjectInfoCountOffset) &&
+            InternalHookSupport.ContainsDword(bytes, WorldSpaceUiSignatures.CharacterObjectInfoCountOffset) &&
+            InternalHookSupport.ContainsDword(bytes, WorldSpaceUiSignatures.MapObjectInfoCountOffset) &&
+            InternalHookSupport.ContainsDword(bytes, WorldSpaceUiSignatures.TargetObjectInfoOffset) &&
+            InternalHookSupport.ContainsDword(bytes, WorldSpaceUiSignatures.MemberInfoCountOffset) &&
+            InternalHookSupport.ContainsDword(bytes, WorldSpaceUiSignatures.FieldMarkerCountOffset);
+        ReadOnlySpan<byte> fieldMarkerStride = [0x48, 0x83, 0xC3, 0x20];
+        ReadOnlySpan<byte> fieldMarkerLoopLimit = [0x83, 0xFE, 0x08, 0x72];
         var hasFieldMarkerLoop =
-            InternalHookSupport.ContainsDword(bytes, 0x00017444u) &&
+            InternalHookSupport.ContainsDword(bytes, WorldSpaceUiSignatures.FieldMarkerCursorOffset) &&
+            InternalHookSupport.ContainsDword(bytes, WorldSpaceUiSignatures.FieldMarkerBaseOffset) &&
+            bytes.IndexOf(fieldMarkerStride) >= 0 &&
             bytes.IndexOf(fieldMarkerLoopLimit) >= 0;
 
-        return new(hasZeroingBlock, hasUpdateCall, hasFieldMarkerLoop);
+        return new(hasZeroingBlock, hasUpdateGameObjectsCall, hasFieldMarkerLoop);
     }
 
     private static bool HasForwardTextCall(nint bodyAddress, nint textStart, nint textEnd, ReadOnlySpan<byte> bytes)
@@ -131,7 +143,7 @@ internal static unsafe class WorldSpaceUiCandidateResolver
         return false;
     }
 
-    private readonly record struct WorldSpaceUiFacts(
+    internal readonly record struct WorldSpaceUiFacts(
         bool HasZeroingBlock,
         bool HasUpdateGameObjectsCall,
         bool HasFieldMarkerLoop);

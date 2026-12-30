@@ -1,6 +1,6 @@
+using Dalamud.Interface;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
-using Dalamud.Interface;
 
 namespace WhereIsMyHead;
 
@@ -15,6 +15,13 @@ internal static class PluginServices
     internal static IFramework Framework { get; private set; } = null!;
     internal static IDtrBar DtrBar { get; private set; } = null!;
     internal static IClientState ClientState { get; private set; } = null!;
+    internal static IGameGui GameGui { get; private set; } = null!;
+    internal static ICondition Condition { get; private set; } = null!;
+    internal static IPlayerState PlayerState { get; private set; } = null!;
+    internal static IDutyState DutyState { get; private set; } = null!;
+    internal static INotificationManager NotificationManager { get; private set; } = null!;
+    internal static IGameConfig GameConfig { get; private set; } = null!;
+    internal static IPartyList PartyList { get; private set; } = null!;
 
     internal static void Initialize(
         IDalamudPluginInterface pluginInterface,
@@ -24,7 +31,14 @@ internal static class PluginServices
         ISigScanner sigScanner,
         IFramework framework,
         IDtrBar dtrBar,
-        IClientState clientState)
+        IClientState clientState,
+        IGameGui gameGui,
+        ICondition condition,
+        IPlayerState playerState,
+        IDutyState dutyState,
+        INotificationManager notificationManager,
+        IGameConfig gameConfig,
+        IPartyList partyList)
     {
         PluginInterface = pluginInterface;
         Log = log;
@@ -34,5 +48,12 @@ internal static class PluginServices
         Framework = framework;
         DtrBar = dtrBar;
         ClientState = clientState;
+        GameGui = gameGui;
+        Condition = condition;
+        PlayerState = playerState;
+        DutyState = dutyState;
+        NotificationManager = notificationManager;
+        GameConfig = gameConfig;
+        PartyList = partyList;
     }
 }
