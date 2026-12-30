@@ -69,8 +69,11 @@ public sealed class GpuMetricsMathTests
     [InlineData(0.0, "-- FPS")]
     [InlineData(-10.0, "-- FPS")]
     [InlineData(double.NaN, "-- FPS")]
-    [InlineData(29.6, "30 FPS")]
-    [InlineData(60.0, "60 FPS")]
+    [InlineData(29.6, "29.60 FPS")]
+    [InlineData(60.0, "60.00 FPS")]
+    [InlineData(72.004, "72.00 FPS")]
+    [InlineData(72.005, "72.01 FPS")]
+    [InlineData(0.004, "-- FPS")]
     public void FormatFps_FormatsHonestly(double? input, string expected)
     {
         Assert.Equal(expected, GpuMetricsMath.FormatFps(input));
@@ -125,7 +128,7 @@ public sealed class GpuMetricsMathTests
             savingStartedUtc: t0.AddSeconds(-45),
             capturedAtUtc: t0);
 
-        Assert.Equal("GPU 14%   30 FPS", full.PrimaryText);
+        Assert.Equal("GPU 14%   30.00 FPS", full.PrimaryText);
         Assert.Equal("VRAM 3,120 / 10,900 MB", full.SecondaryText);
         Assert.Equal("GPU 14%", full.DtrCompactText);
         Assert.Equal(t0.AddSeconds(-45), full.SavingStartedUtc);
@@ -148,7 +151,7 @@ public sealed class GpuMetricsMathTests
             savingStartedUtc: null,
             capturedAtUtc: t0);
 
-        Assert.Equal("GPU --   60 FPS", vramOnlyFallback.PrimaryText);
+        Assert.Equal("GPU --   60.00 FPS", vramOnlyFallback.PrimaryText);
         Assert.Equal("VRAM 2,048 MB", vramOnlyFallback.DtrCompactText);
     }
 }

@@ -100,10 +100,10 @@ internal static class GpuMetricsMath
         if (fps is null || !double.IsFinite(fps.Value) || fps.Value <= 0.0)
             return "-- FPS";
 
-        var rounded = (int)Math.Round(fps.Value, MidpointRounding.AwayFromZero);
-        return rounded <= 0
+        var rounded = Math.Round(fps.Value, 2, MidpointRounding.AwayFromZero);
+        return rounded <= 0.0
             ? "-- FPS"
-            : string.Create(CultureInfo.InvariantCulture, $"{rounded} FPS");
+            : string.Create(CultureInfo.InvariantCulture, $"{rounded:F2} FPS");
     }
 
     public static string FormatVramSummary(bool available, uint vramMb, uint budgetMb)
