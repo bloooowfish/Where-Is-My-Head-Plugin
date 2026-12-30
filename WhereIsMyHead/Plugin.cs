@@ -292,7 +292,7 @@ public sealed class Plugin : IDalamudPlugin
             return;
 
         var now = DateTime.UtcNow;
-        this.telemetryCoordinator.OnFrameworkUpdate(framework.UpdateDelta, now);
+        this.telemetryCoordinator.OnFrameworkUpdate(now);
         this.contextCollector.SampleIfDue(now);
         this.hotkeys.Update();
         this.confirmationWindow.Tick(now);
