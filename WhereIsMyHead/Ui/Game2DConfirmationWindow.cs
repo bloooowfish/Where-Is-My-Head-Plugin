@@ -3,6 +3,7 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
 using Dalamud.Interface.Colors;
+using WhereIsMyHead.Localization;
 using WhereIsMyHead.Runtime;
 
 namespace WhereIsMyHead.Ui;
@@ -88,13 +89,11 @@ internal sealed class Game2DConfirmationWindow
             {
                 WimhWidgets.DrawIcon(FontAwesomeIcon.ExclamationTriangle, ImGuiColors.WarningForeground);
                 ImGui.SameLine();
-                ImGui.TextColored(ImGuiColors.WarningForeground, "Game 2D UI is now OFF");
+                ImGui.TextColored(ImGuiColors.WarningForeground, Loc.T("confirm.title"));
 
                 WimhWidgets.VerticalSpace(4f);
                 ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + WimhWidgets.Px(390f));
-                ImGui.TextUnformatted(
-                    "Chat, hotbars, and the server info bar are hidden. " +
-                    "Use the corner recovery bar or your Restore All hotkey to bring them back anytime.");
+                ImGui.TextUnformatted(Loc.T("confirm.body"));
                 ImGui.PopTextWrapPos();
 
                 WimhWidgets.VerticalSpace(8f);
@@ -106,10 +105,10 @@ internal sealed class Game2DConfirmationWindow
 
                 ImGui.TextColored(
                     ImGuiColors.DalamudGrey2,
-                    $"Automatically turning Game 2D UI back ON in {Math.Ceiling(remaining):0}s.");
+                    Loc.Tf("confirm.countdown", (int)Math.Ceiling(remaining)));
 
                 WimhWidgets.VerticalSpace(8f);
-                if (ImGui.Button("Keep OFF", WimhWidgets.Px(110f, 0f)))
+                if (ImGui.Button(Loc.T("confirm.keep_off"), WimhWidgets.Px(120f, 0f)))
                 {
                     this.state.Confirm();
                     this.configuration.HasConfirmedGame2DOffOnce = true;
@@ -118,7 +117,7 @@ internal sealed class Game2DConfirmationWindow
                 }
 
                 ImGui.SameLine();
-                if (ImGui.Button("Turn ON now", WimhWidgets.Px(120f, 0f)))
+                if (ImGui.Button(Loc.T("confirm.turn_on"), WimhWidgets.Px(130f, 0f)))
                 {
                     this.state.Revert();
                     this.coordinator.SetManualArea(RenderArea.Game2DUi, true, "confirmation revert");

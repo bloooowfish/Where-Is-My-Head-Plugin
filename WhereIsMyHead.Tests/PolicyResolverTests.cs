@@ -310,4 +310,82 @@ public sealed class PolicyResolverTests
 
         Assert.Equal(OverallStatus.Starting, decision.Status);
     }
+
+    [Fact]
+    public void AutoSave_RapidAltTabFlapping20Times_NeverTurnsOffBefore10Seconds()
+    {
+        var rules = new AutomationSettings { Enabled = true, BackgroundEnabled = true, BackgroundDelaySeconds = 10, AfkEnabled = false };
+        var state = AutomationState.Empty;
+        var now = T0;
+
+        for (var i = 0; i < 20; i++)
+        {
+            var inactive = new ContextSnapshot(IsLoggedIn: true, IsWindowActive: false);
+            var (dInactive, nextState, summary) = PolicyResolver.Resolve(RenderPolicy.AllEnabled, new(), rules, in inactive, in state, now);
+            Assert.True(dInactive.World3D.Enabled);
+            Assert.Contains("background", summary);
+            state = nextState;
+
+            now = now.AddSeconds(1);
+            var active = new ContextSnapshot(IsLoggedIn: true, IsWindowActive: true);
+            var (dActive, resetState, _) = PolicyResolver.Resolve(RenderPolicy.AllEnabled, new(), rules, in active, in state, now);
+            Assert.True(dActive.World3D.Enabled);
+            Assert.Null(resetState.BackgroundSinceUtc);
+            state = resetState;
+            now = now.AddSeconds(1);
+        }
+    }
+
+    [Fact]
+    public void AutoSave_AfkTargets3DOnlyByDefault_AndWorldSpaceWhenEnabled_NeverGame2D()
+    {
+        var defaultRules = new AutomationSettings { Enabled = true, AfkEnabled = true, SuppressWorldSpaceUi = false };
+        var wsRules = new AutomationSettings { Enabled = true, AfkEnabled = true, SuppressWorldSpaceUi = true };
+        var ctx = new ContextSnapshot(IsLoggedIn: true, IsAfk: true);
+
+        var (d1, _, s1) = PolicyResolver.Resolve(RenderPolicy.AllEnabled, new(), defaultRules, in ctx, AutomationState.Empty, T0);
+        Assert.False(d1.World3D.Enabled);
+        Assert.True(d1.WorldSpaceUi.Enabled);
+        Assert.True(d1.Game2DUi.Enabled);
+        Assert.Equal("AFK active", s1);
+
+        var (d2, _, _) = PolicyResolver.Resolve(RenderPolicy.AllEnabled, new(), wsRules, in ctx, AutomationState.Empty, T0);
+        Assert.False(d2.World3D.Enabled);
+        Assert.False(d2.WorldSpaceUi.Enabled);
+        Assert.True(d2.Game2DUi.Enabled);
+    }
+
+    [Fact]
+    public void AutoSave_CraftingAndIdleDisabledByDefault_AndSummaryStrings()
+    {
+        var defaultRules = new AutomationSettings { Enabled = true, BackgroundEnabled = false, AfkEnabled = false };
+        var ctx = new ContextSnapshot(IsLoggedIn: true, IsCrafting: true, IsIdle: true, IdleSeconds: 600);
+
+        var (d, _, summary) = PolicyResolver.Resolve(RenderPolicy.AllEnabled, new(), defaultRules, in ctx, AutomationState.Empty, T0);
+        Assert.Equal(RenderPolicy.AllEnabled, d.EffectivePolicy);
+        Assert.Contains("watching", summary);
+
+        var offRules = new AutomationSettings { Enabled = false };
+        var (_, _, offSummary) = PolicyResolver.Resolve(RenderPolicy.AllEnabled, new(), offRules, in ctx, AutomationState.Empty, T0);
+        Assert.Equal("automation off", offSummary);
+    }
+
+    [Fact]
+    public void AutoRestore_SummaryMatchesActiveTrigger_AndDutyPopOverridesAllManualOff()
+    {
+        var rules = new AutomationSettings { Enabled = true, RestoreOnCombat = true };
+        var combatCtx = new ContextSnapshot(IsLoggedIn: true, IsInCombat: true);
+        var (_, _, combatSummary) = PolicyResolver.Resolve(new(true, true, false), new(), rules, in combatCtx, AutomationState.Empty, T0);
+        Assert.Equal("combat restore active", combatSummary);
+
+        var allManualOff = new ManualOverride { Game2DUiOverride = false, WorldSpaceUiOverride = false, World3DOverride = false };
+        var dutyPopCtx = new ContextSnapshot(IsLoggedIn: true, DutyPopUtc: T0);
+        var (safetyDecision, _, _) = PolicyResolver.Resolve(new(false, false, false), allManualOff, rules, in dutyPopCtx, AutomationState.Empty, T0.AddSeconds(10));
+        Assert.Equal(RenderPolicy.AllEnabled, safetyDecision.EffectivePolicy);
+        Assert.All(new[] { safetyDecision.Game2DUi, safetyDecision.WorldSpaceUi, safetyDecision.World3D }, a =>
+        {
+            Assert.Equal(PolicySource.Safety, a.Source);
+            Assert.Equal(PolicyReason.DutyPop, a.Reason);
+        });
+    }
 }

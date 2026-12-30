@@ -188,6 +188,13 @@ public sealed class RenderPolicyCoordinatorTests
         coordinator.SetAutomationEnabled(true, "ui");
         Assert.True(config.Automation.Enabled);
         Assert.Equal(1, saveCount);
+
+        coordinator.MarkLoggedIn(true);
+        var updated = new AutomationSettings { Enabled = true, AfkEnabled = true, SuppressWorldSpaceUi = true };
+        coordinator.SetAutomationSettings(updated, "settings");
+        Assert.True(config.Automation.SuppressWorldSpaceUi);
+        Assert.Equal(2, saveCount);
+        Assert.Contains("watching", coordinator.GetAutomationStatusLine());
     }
 
     [Fact]

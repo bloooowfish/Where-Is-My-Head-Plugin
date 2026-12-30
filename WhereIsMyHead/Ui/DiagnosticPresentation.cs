@@ -1,4 +1,5 @@
 using System;
+using WhereIsMyHead.Localization;
 using WhereIsMyHead.Runtime;
 
 namespace WhereIsMyHead.Ui;
@@ -15,17 +16,36 @@ internal enum ActivityLogCategory
 
 internal static class DiagnosticPresentation
 {
-    public static readonly string[] ActivityCategoryLabels =
+    public static string[] GetActivityCategoryLabels() =>
     [
-        "All",
-        "Policy",
-        "Auto",
-        "Hook",
-        "Lifecycle",
-        "GPU",
+        Loc.T("diag.cat_all"),
+        Loc.T("diag.cat_policy"),
+        Loc.T("diag.cat_auto"),
+        Loc.T("diag.cat_hook"),
+        Loc.T("diag.cat_lifecycle"),
+        Loc.T("diag.cat_gpu"),
     ];
 
     public static string OnOff(bool enabled) => enabled ? "ON" : "OFF";
+
+    public static string OnOffLocalized(bool enabled) => enabled ? Loc.T("common.on") : Loc.T("common.off");
+
+    public static string AreaLabel(RenderArea area) => area switch
+    {
+        RenderArea.Game2DUi => Loc.T("layer.game2d"),
+        RenderArea.WorldSpaceUi => Loc.T("layer.worldspace"),
+        RenderArea.World3D => Loc.T("layer.world3d"),
+        _ => area.ToString(),
+    };
+
+    public static string PresetLabel(RenderPreset preset) => preset switch
+    {
+        RenderPreset.Full => Loc.T("preset.full"),
+        RenderPreset.Eco3D => Loc.T("preset.eco3d"),
+        RenderPreset.UiOnly => Loc.T("preset.uionly"),
+        RenderPreset.Blackout => Loc.T("preset.blackout"),
+        _ => RenderPolicy.PresetLabel(preset),
+    };
 
     public static bool RuntimeEnabled(HookDiagnosticsSnapshot diagnostics) =>
         diagnostics.Status.PolicyState == PolicyState.Enabled;
@@ -79,11 +99,11 @@ internal static class DiagnosticPresentation
 
     public static string OverallStatusLabel(OverallStatus status) => status switch
     {
-        OverallStatus.Full => "Full",
-        OverallStatus.Starting => "Starting",
-        OverallStatus.Saving => "Saving",
-        OverallStatus.Paused => "Paused",
-        OverallStatus.Attention => "Attention",
+        OverallStatus.Full => Loc.T("status.full"),
+        OverallStatus.Starting => Loc.T("status.starting"),
+        OverallStatus.Saving => Loc.T("status.saving"),
+        OverallStatus.Paused => Loc.T("status.paused"),
+        OverallStatus.Attention => Loc.T("status.attention"),
         _ => status.ToString(),
     };
 

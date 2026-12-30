@@ -10,6 +10,9 @@
     <RootNamespace>WhereIsMyHead</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Localization\*.json" />
+  </ItemGroup>
+  <ItemGroup>
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
       <_Parameter1>WhereIsMyHead.Tests</_Parameter1>
     </AssemblyAttribute>

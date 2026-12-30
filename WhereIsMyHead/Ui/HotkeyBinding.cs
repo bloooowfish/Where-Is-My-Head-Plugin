@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using Dalamud.Game.ClientState.Keys;
+using WhereIsMyHead.Runtime;
 
 namespace WhereIsMyHead.Ui;
 
@@ -15,8 +17,17 @@ internal enum HotkeyModifiers
 internal enum HotkeyAction
 {
     ToggleWorld3D,
+    ToggleSaving,
+    CyclePreset,
+    ToggleGame2DUi,
     RestoreAll,
+    ToggleWindow,
 }
+
+internal readonly record struct HotkeyConflict(
+    HotkeyAction First,
+    HotkeyAction Second,
+    HotkeyBinding Binding);
 
 internal readonly record struct ModifierState(bool Ctrl, bool Alt, bool Shift, bool Win)
 {
@@ -49,4 +60,36 @@ internal readonly record struct HotkeyBinding(VirtualKey Key, HotkeyModifiers Mo
             prefix += "Shift+";
         return prefix + keyName(this.Key);
     }
+
+    public static IReadOnlyList<HotkeyConflict> FindConflicts(IReadOnlyDictionary<HotkeyAction, HotkeyBinding> bindings)
+    {
+        var actions = Enum.GetValues<HotkeyAction>();
+        var conflicts = new List<HotkeyConflict>();
+        for (var i = 0; i < actions.Length; i++)
+        {
+            var first = actions[i];
+            if (!bindings.TryGetValue(first, out var firstBinding) || !firstBinding.IsSet)
+                continue;
+
+            for (var j = i + 1; j < actions.Length; j++)
+            {
+                var second = actions[j];
+                if (!bindings.TryGetValue(second, out var secondBinding) || !secondBinding.IsSet)
+                    continue;
+
+                if (firstBinding == secondBinding)
+                    conflicts.Add(new HotkeyConflict(first, second, firstBinding));
+            }
+        }
+
+        return conflicts;
+    }
+
+    public static RenderPreset NextCycledPreset(RenderPreset current) => current switch
+    {
+        RenderPreset.Full => RenderPreset.Eco3D,
+        RenderPreset.Eco3D => RenderPreset.UiOnly,
+        RenderPreset.UiOnly => RenderPreset.Full,
+        _ => RenderPreset.Full,
+    };
 }

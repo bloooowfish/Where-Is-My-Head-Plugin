@@ -3,6 +3,7 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
 using Dalamud.Interface.Colors;
+using WhereIsMyHead.Localization;
 using WhereIsMyHead.Runtime;
 
 namespace WhereIsMyHead.Ui;
@@ -177,50 +178,50 @@ internal sealed class RecoveryBar
         ImGui.TextUnformatted(text);
 
         ImGui.SameLine();
-        if (ImGui.Button("Open"))
+        if (ImGui.Button(Loc.T("common.open")))
             this.toggleMainWindow();
 
         ImGui.SameLine();
-        if (WimhWidgets.IconButton("DismissRecoveryAlert", FontAwesomeIcon.Times, "Dismiss alert"))
+        if (WimhWidgets.IconButton("DismissRecoveryAlert", FontAwesomeIcon.Times, Loc.T("recovery.dismiss_tooltip")))
             this.ClearAlert();
     }
 
     private void DrawHoverContent(HotkeyBinding restoreHotkey)
     {
-        if (ImGui.Button("Show UI"))
+        if (ImGui.Button(Loc.T("common.show_ui")))
         {
             this.hoveredLastFrame = false;
             this.coordinator.SetManualArea(RenderArea.Game2DUi, true, "recovery bar");
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Turn Game 2D UI back ON only (keeps other layers as they are).");
+            ImGui.SetTooltip(Loc.T("recovery.show_ui_tooltip"));
 
         ImGui.SameLine();
-        if (ImGui.Button("Restore all"))
+        if (ImGui.Button(Loc.T("common.restore_all")))
         {
             this.hoveredLastFrame = false;
             this.coordinator.RestoreAllTemporary(source: "recovery bar");
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Temporarily pause saving and turn all rendering back ON.");
+            ImGui.SetTooltip(Loc.T("recovery.restore_all_tooltip"));
 
         ImGui.SameLine();
-        if (ImGui.Button("Open"))
+        if (ImGui.Button(Loc.T("common.open")))
         {
             this.hoveredLastFrame = false;
             this.toggleMainWindow();
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Toggle the Where Is My Head window.");
+            ImGui.SetTooltip(Loc.T("recovery.open_tooltip"));
 
         ImGui.SameLine();
         ImGui.AlignTextToFramePadding();
         var hint = restoreHotkey.IsSet
             ? $"[{this.hotkeys.Describe(HotkeyAction.RestoreAll)}]"
-            : "[No hotkey]";
+            : $"[{Loc.T("recovery.no_hotkey")}]";
         ImGui.TextColored(MutedTextColor, hint);
     }
 

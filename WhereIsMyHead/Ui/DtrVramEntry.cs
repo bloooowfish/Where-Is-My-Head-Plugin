@@ -3,23 +3,27 @@ using System.Threading;
 using Dalamud.Game.Gui.Dtr;
 using Dalamud.Game.Text.SeStringHandling;
 using WhereIsMyHead.Gpu;
+using WhereIsMyHead.Localization;
 using WhereIsMyHead.Runtime;
+using WhereIsMyHead.Telemetry;
 
 namespace WhereIsMyHead.Ui;
 
-// Event-driven server info bar entry (no per-frame Framework.Update polling).
-// Safe against DecisionChanged/StateChanged firing on the render thread during hook quarantine.
+// Event-driven server info bar entry backed by TelemetryCoordinator (no per-frame polling).
+// Safe against DecisionChanged/StateChanged/SnapshotChanged firing on non-framework threads.
 internal sealed class DtrVramEntry : IDisposable
 {
     private const string Title = "WhereIsMyHead.Vram";
 
     private readonly object gate = new();
     private readonly IDtrBarEntry entry;
-    private readonly GpuTelemetryService telemetry;
+    private readonly GpuTelemetryService vramTelemetry;
+    private readonly TelemetryCoordinator telemetryCoordinator;
     private readonly RenderPolicyCoordinator coordinator;
     private readonly Action<PolicyDecision> decisionHandler;
     private readonly Action stateHandler;
-    private GpuTelemetrySnapshot lastSnapshot;
+    private readonly Action<TelemetrySnapshot> snapshotHandler;
+    private TelemetrySnapshot lastSnapshot;
     private PolicyDecision lastDecision;
     private DtrDisplayMode displayMode;
     private DateTime? lastTrimUtc;
@@ -27,17 +31,20 @@ internal sealed class DtrVramEntry : IDisposable
     private volatile bool disposed;
 
     public DtrVramEntry(
-        GpuTelemetryService telemetry,
+        GpuTelemetryService vramTelemetry,
+        TelemetryCoordinator telemetryCoordinator,
         RenderPolicyCoordinator coordinator,
         Configuration configuration,
-        Action toggleWindow)
+        Action toggleWindow,
+        Action toggleSaving)
     {
-        this.telemetry = telemetry;
+        this.vramTelemetry = vramTelemetry;
+        this.telemetryCoordinator = telemetryCoordinator;
         this.coordinator = coordinator;
         this.displayMode = configuration.ShowDtrVram && configuration.DtrDisplayMode == DtrDisplayMode.Hidden
             ? DtrDisplayMode.Compact
             : (configuration.ShowDtrVram ? configuration.DtrDisplayMode : DtrDisplayMode.Hidden);
-        this.lastSnapshot = telemetry.Snapshot;
+        this.lastSnapshot = telemetryCoordinator.Snapshot;
         this.lastDecision = coordinator.CurrentDecision;
 
         this.entry = PluginServices.DtrBar.Get(Title);
@@ -46,26 +53,17 @@ internal sealed class DtrVramEntry : IDisposable
         this.entry.OnClick = interaction =>
         {
             if (interaction.ClickType == MouseClickType.Left)
-            {
                 toggleWindow();
-            }
             else if (interaction.ClickType == MouseClickType.Right)
-            {
-                var decision = this.coordinator.CurrentDecision;
-                if (decision.IsAnySuppressed)
-                    this.coordinator.RestoreAllTemporary(source: "dtr");
-                else if (this.coordinator.GetManualOverrideSnapshot().IsTemporarilyRestored)
-                    this.coordinator.ResumeSaving("dtr");
-                else
-                    this.coordinator.SetManualArea(RenderArea.World3D, false, "dtr");
-            }
+                toggleSaving();
         };
 
         this.decisionHandler = this.OnDecisionChanged;
         this.stateHandler = this.OnStateChanged;
+        this.snapshotHandler = this.OnSnapshotChanged;
 
-        telemetry.SnapshotChanged += this.OnSnapshotChanged;
-        telemetry.TrimRequested += this.OnTrimRequested;
+        vramTelemetry.TrimRequested += this.OnTrimRequested;
+        telemetryCoordinator.SnapshotChanged += this.snapshotHandler;
         coordinator.DecisionChanged += this.decisionHandler;
         coordinator.StateChanged += this.stateHandler;
 
@@ -83,20 +81,7 @@ internal sealed class DtrVramEntry : IDisposable
         this.ScheduleRefresh();
     }
 
-    public void SetVisible(bool visible)
-    {
-        if (this.disposed)
-            return;
-
-        lock (this.gate)
-        {
-            this.displayMode = visible
-                ? (this.displayMode == DtrDisplayMode.Hidden ? DtrDisplayMode.Compact : this.displayMode)
-                : DtrDisplayMode.Hidden;
-        }
-
-        this.ScheduleRefresh();
-    }
+    public void RefreshLanguage() => this.ScheduleRefresh();
 
     public void Dispose()
     {
@@ -104,20 +89,21 @@ internal sealed class DtrVramEntry : IDisposable
             return;
 
         this.disposed = true;
-        this.telemetry.SnapshotChanged -= this.OnSnapshotChanged;
-        this.telemetry.TrimRequested -= this.OnTrimRequested;
+        this.vramTelemetry.TrimRequested -= this.OnTrimRequested;
+        this.telemetryCoordinator.SnapshotChanged -= this.snapshotHandler;
         this.coordinator.DecisionChanged -= this.decisionHandler;
         this.coordinator.StateChanged -= this.stateHandler;
         this.entry.Remove();
     }
 
-    private void OnSnapshotChanged(GpuTelemetrySnapshot snapshot)
+    private void OnSnapshotChanged(TelemetrySnapshot snapshot)
     {
+        _ = snapshot;
         if (this.disposed)
             return;
 
         lock (this.gate)
-            this.lastSnapshot = snapshot;
+            this.lastSnapshot = this.telemetryCoordinator.Snapshot;
 
         this.ScheduleRefresh();
     }
@@ -174,7 +160,7 @@ internal sealed class DtrVramEntry : IDisposable
 
     private void ApplyRender()
     {
-        GpuTelemetrySnapshot snapshot;
+        TelemetrySnapshot snapshot;
         PolicyDecision decision;
         DtrDisplayMode mode;
         DateTime? trimTime;
@@ -192,27 +178,31 @@ internal sealed class DtrVramEntry : IDisposable
             return;
 
         var statusLabel = DiagnosticPresentation.OverallStatusLabel(decision.Status);
-        var vramShort = snapshot.Available ? $"{snapshot.VramMb:N0} MB" : "--";
-        var vramFull = snapshot.Available ? $"{snapshot.VramMb:N0} / {snapshot.BudgetMb:N0} MB" : "--";
+        var preset = decision.EffectivePolicy.MatchPreset();
+        var presetLabel = DiagnosticPresentation.PresetLabel(preset);
+        var vramShort = GpuMetricsMath.FormatVramShort(snapshot.VramAvailable, snapshot.VramMb);
 
         var text = mode switch
         {
-            DtrDisplayMode.VramOnly => $"VRAM: {vramShort}",
+            DtrDisplayMode.VramOnly => $"VRAM {vramShort}",
             DtrDisplayMode.StatusOnly => $"WIMH: {statusLabel}",
-            DtrDisplayMode.Detailed => $"WIMH [{statusLabel}] {vramFull}",
-            _ => decision.IsAnySuppressed ? $"{statusLabel} · {vramShort}" : $"VRAM: {vramShort}",
+            DtrDisplayMode.Detailed => $"WIMH [{statusLabel}] {snapshot.PrimaryText} · {snapshot.SecondaryText}",
+            _ => decision.IsAnySuppressed
+                ? $"WIMH {presetLabel} · {snapshot.DtrCompactText}"
+                : $"WIMH · {snapshot.DtrCompactText}",
         };
 
         this.entry.Text = new SeStringBuilder().Append(text).Build();
 
         var tooltip = new SeStringBuilder();
-        tooltip.Append($"Where Is My Head — {statusLabel}\n");
-        tooltip.Append($"Policy: {decision.Summary}\n");
-        tooltip.Append($"VRAM: {vramFull} (DXGI process budget)\n");
-        tooltip.Append(snapshot.Status);
+        tooltip.Append(Loc.Tf("dtr.title_fmt", statusLabel) + "\n");
+        tooltip.Append(Loc.Tf("dtr.policy_line", decision.Summary) + "\n");
+        tooltip.Append(Loc.Tf("dtr.gpu_line", snapshot.GpuAvailable ? GpuMetricsMath.FormatGpuPercent(snapshot.GpuPercent) : "--") + "\n");
+        tooltip.Append(Loc.Tf("dtr.fps_line", snapshot.FpsAvailable ? GpuMetricsMath.FormatFps(snapshot.Fps) : "--") + "\n");
+        tooltip.Append(Loc.Tf("dtr.vram_line", snapshot.SecondaryText) + "\n");
         if (trimTime is { } t)
-            tooltip.Append($"\nLast trim request: {t.ToLocalTime():HH:mm:ss}");
-        tooltip.Append("\nLeft-click: toggle window | Right-click: quick restore/3D off");
+            tooltip.Append(Loc.Tf("dtr.last_trim", t.ToLocalTime().ToString("HH:mm:ss")) + "\n");
+        tooltip.Append(Loc.T("dtr.left_right_hint"));
         this.entry.Tooltip = tooltip.Build();
     }
 }

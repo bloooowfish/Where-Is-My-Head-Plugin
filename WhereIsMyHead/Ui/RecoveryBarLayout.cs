@@ -1,5 +1,6 @@
 using System;
 using System.Numerics;
+using WhereIsMyHead.Localization;
 
 namespace WhereIsMyHead.Ui;
 
@@ -29,6 +30,14 @@ internal static class RecoveryBarLayout
         "Top-left",
     ];
 
+    public static string[] GetLocalizedCornerLabels() =>
+    [
+        Loc.T("recovery.corner_br"),
+        Loc.T("recovery.corner_bl"),
+        Loc.T("recovery.corner_tr"),
+        Loc.T("recovery.corner_tl"),
+    ];
+
     public static RecoveryBarCorner Normalize(RecoveryBarCorner corner) =>
         corner is >= RecoveryBarCorner.BottomRight and <= RecoveryBarCorner.TopLeft
             ? corner
@@ -36,6 +45,14 @@ internal static class RecoveryBarLayout
 
     public static string Label(RecoveryBarCorner corner) =>
         CornerLabels[(int)Normalize(corner)];
+
+    public static string LocalizedLabel(RecoveryBarCorner corner) => Normalize(corner) switch
+    {
+        RecoveryBarCorner.BottomLeft => Loc.T("recovery.corner_bl"),
+        RecoveryBarCorner.TopRight => Loc.T("recovery.corner_tr"),
+        RecoveryBarCorner.TopLeft => Loc.T("recovery.corner_tl"),
+        _ => Loc.T("recovery.corner_br"),
+    };
 
     public static bool ShouldShow(bool showRecoveryBar, bool isLoggedIn, bool game2DUiEnabled) =>
         showRecoveryBar && isLoggedIn && !game2DUiEnabled;
@@ -62,7 +79,7 @@ internal static class RecoveryBarLayout
     public static string BuildIdleLabel(TimeSpan? savingElapsed)
     {
         var duration = savingElapsed is { } e ? DiagnosticPresentation.FormatDuration(e) : "00:00";
-        return $"WIMH · UI off · {duration}";
+        return Loc.Tf("recovery.idle_label", duration);
     }
 
     public static RecoveryBarPlacement ComputePlacement(
@@ -83,15 +100,16 @@ internal static class RecoveryBarLayout
 
     public static string BuildGame2DUiNotice(bool showRecoveryBar, RecoveryBarCorner corner, string? restoreAllHotkey)
     {
-        const string prefix = "Game 2D UI is OFF: chat, hotbars and the server info bar are hidden. ";
+        var prefix = Loc.T("notice.game2d_prefix");
         var hasHotkey = !string.IsNullOrWhiteSpace(restoreAllHotkey);
+        var cornerLabel = LocalizedLabel(corner);
 
         if (hasHotkey && showRecoveryBar)
-            return prefix + $"Turn it back on here, use {restoreAllHotkey}, or use the {Label(corner)} recovery bar.";
+            return prefix + Loc.Tf("notice.game2d_both", restoreAllHotkey!, cornerLabel);
         if (hasHotkey)
-            return prefix + $"Turn it back on here or with the restore-all hotkey ({restoreAllHotkey}).";
+            return prefix + Loc.Tf("notice.game2d_hotkey", restoreAllHotkey!);
         if (showRecoveryBar)
-            return prefix + $"Turn it back on here, or use the {Label(corner)} recovery bar.";
-        return prefix + "Turn it back on here, or enable the recovery bar or a restore-all hotkey in Settings to recover without this window.";
+            return prefix + Loc.Tf("notice.game2d_bar", cornerLabel);
+        return prefix + Loc.T("notice.game2d_none");
     }
 }

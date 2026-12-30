@@ -298,6 +298,27 @@ internal sealed class RenderPolicyCoordinator : IDisposable
         this.Reevaluate(now, forceApply: true, $"Saved rendering settings applied ({source}).");
     }
 
+    public string GetAutomationStatusLine()
+    {
+        lock (this.gate)
+            return this.automationSummary;
+    }
+
+    public void SetAutomationSettings(AutomationSettings settings, string source = "ui")
+    {
+        var now = this.utcNow();
+        var nextSettings = settings ?? new AutomationSettings();
+        lock (this.gate)
+        {
+            this.configuration.Automation = nextSettings;
+            if (!nextSettings.Enabled)
+                this.automationState = AutomationState.Empty;
+        }
+
+        this.saveConfiguration();
+        this.Reevaluate(now, forceApply: false, $"Automation settings updated ({source}).");
+    }
+
     public void SetAutomationEnabled(bool enabled, string source)
     {
         var now = this.utcNow();

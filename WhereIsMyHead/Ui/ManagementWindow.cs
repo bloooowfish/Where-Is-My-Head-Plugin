@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
@@ -8,7 +7,9 @@ using Dalamud.Interface.Colors;
 using Dalamud.Interface.Windowing;
 using WhereIsMyHead.Gpu;
 using WhereIsMyHead.Hooking;
+using WhereIsMyHead.Localization;
 using WhereIsMyHead.Runtime;
+using WhereIsMyHead.Telemetry;
 
 namespace WhereIsMyHead.Ui;
 
@@ -39,22 +40,21 @@ internal sealed class ManagementWindow : Window
 {
     private const int RecentActivityLines = 100;
     private static readonly TimeSpan CopyFeedbackDuration = TimeSpan.FromSeconds(2);
-    private static readonly string[] DtrModeLabels =
-    [
-        "Hidden",
-        "Compact (Status + VRAM)",
-        "VRAM only",
-        "Status only",
-        "Detailed",
-    ];
 
     private readonly Configuration configuration;
     private readonly RenderHookController renderHooks;
     private readonly RenderPolicyCoordinator coordinator;
+    private readonly ContextCollector contextCollector;
     private readonly HotkeyController hotkeys;
     private readonly GpuTelemetryService telemetry;
+    private readonly TelemetryCoordinator telemetryCoordinator;
+    private readonly EffectMeasurer effectMeasurer;
     private readonly DtrVramEntry dtr;
     private readonly PluginLogBuffer logBuffer;
+    private readonly Action startEffectMeasurement;
+    private readonly Action cancelEffectMeasurement;
+    private readonly Func<EffectMeasureTickOutput?> getLastEffectTick;
+    private readonly Func<GameFpsAdvice> readFpsAdvice;
 
     private ManagementSection activeSection = ManagementSection.Settings;
     private SettingsTab activeSettingsTab = SettingsTab.General;
@@ -72,6 +72,7 @@ internal sealed class ManagementWindow : Window
     private PolicyTraceEntry[]? cachedTrace;
     private long cachedTraceVersion = -1;
 
+    private GameFpsAdvice? cachedFpsAdvice;
     private DateTime? reportCopiedAtUtc;
     private DateTime? logCopiedAtUtc;
 
@@ -79,23 +80,37 @@ internal sealed class ManagementWindow : Window
         Configuration configuration,
         RenderHookController renderHooks,
         RenderPolicyCoordinator coordinator,
+        ContextCollector contextCollector,
         HotkeyController hotkeys,
         GpuTelemetryService telemetry,
+        TelemetryCoordinator telemetryCoordinator,
+        EffectMeasurer effectMeasurer,
         DtrVramEntry dtr,
-        PluginLogBuffer logBuffer)
+        PluginLogBuffer logBuffer,
+        Action startEffectMeasurement,
+        Action cancelEffectMeasurement,
+        Func<EffectMeasureTickOutput?> getLastEffectTick,
+        Func<GameFpsAdvice> readFpsAdvice)
         : base(UiText.ManagementWindowTitle)
     {
         this.configuration = configuration;
         this.renderHooks = renderHooks;
         this.coordinator = coordinator;
+        this.contextCollector = contextCollector;
         this.hotkeys = hotkeys;
         this.telemetry = telemetry;
+        this.telemetryCoordinator = telemetryCoordinator;
+        this.effectMeasurer = effectMeasurer;
         this.dtr = dtr;
         this.logBuffer = logBuffer;
+        this.startEffectMeasurement = startEffectMeasurement;
+        this.cancelEffectMeasurement = cancelEffectMeasurement;
+        this.getLastEffectTick = getLastEffectTick;
+        this.readFpsAdvice = readFpsAdvice;
 
         this.AllowBackgroundBlur = false;
         this.AllowClickthrough = false;
-        this.Size = new Vector2(760f, 560f);
+        this.Size = new Vector2(780f, 600f);
         this.SizeCondition = ImGuiCond.FirstUseEver;
         this.SizeConstraints = new WindowSizeConstraints
         {
@@ -109,6 +124,8 @@ internal sealed class ManagementWindow : Window
         this.activeSection = ManagementSection.Settings;
         this.activeSettingsTab = tab;
         this.pendingSettingsTab = tab;
+        if (tab == SettingsTab.Automation)
+            this.cachedFpsAdvice = this.readFpsAdvice();
         this.IsOpen = true;
     }
 
@@ -150,31 +167,32 @@ internal sealed class ManagementWindow : Window
 
     private void DrawHeaderBar()
     {
-        var sectionWidth = WimhWidgets.Px(110f);
-        if (WimhWidgets.PresetButton("Settings", this.activeSection == ManagementSection.Settings, sectionWidth))
+        var sectionWidth = WimhWidgets.Px(116f);
+        if (WimhWidgets.PresetButton(Loc.T("common.settings"), this.activeSection == ManagementSection.Settings, sectionWidth))
             this.activeSection = ManagementSection.Settings;
         ImGui.SameLine();
-        if (WimhWidgets.PresetButton("Diagnostics", this.activeSection == ManagementSection.Diagnostics, sectionWidth))
+        if (WimhWidgets.PresetButton(Loc.T("common.diagnostics"), this.activeSection == ManagementSection.Diagnostics, sectionWidth))
             this.activeSection = ManagementSection.Diagnostics;
 
-        var rightButtonWidth = WimhWidgets.Px(110f);
-        var copiedWidth = this.reportCopiedAtUtc is { } t && DateTime.UtcNow - t < CopyFeedbackDuration
-            ? WimhWidgets.Px(60f)
-            : 0f;
+        var copyLabel = Loc.T("mgmt.copy_report");
+        var rightButtonWidth = Math.Max(WimhWidgets.Px(110f), ImGui.CalcTextSize(copyLabel).X + WimhWidgets.Px(20f));
+        var showCopied = this.reportCopiedAtUtc is { } t && DateTime.UtcNow - t < CopyFeedbackDuration;
+        var copiedLabel = Loc.T("common.copied");
+        var copiedWidth = showCopied ? ImGui.CalcTextSize(copiedLabel).X + WimhWidgets.Px(12f) : 0f;
         var targetX = ImGui.GetWindowContentRegionMax().X - rightButtonWidth - copiedWidth;
         if (targetX > ImGui.GetCursorPosX())
             ImGui.SameLine(targetX);
         else
             ImGui.SameLine();
 
-        if (copiedWidth > 0f)
+        if (showCopied)
         {
             ImGui.AlignTextToFramePadding();
-            ImGui.TextColored(ImGuiColors.SuccessForeground, "Copied");
+            ImGui.TextColored(ImGuiColors.SuccessForeground, copiedLabel);
             ImGui.SameLine();
         }
 
-        if (ImGui.Button("Copy report", new Vector2(rightButtonWidth, 0f)))
+        if (ImGui.Button(copyLabel, new Vector2(rightButtonWidth, 0f)))
         {
             var report = this.BuildDiagnosticReport();
             ImGui.SetClipboardText(report);
@@ -183,38 +201,38 @@ internal sealed class ManagementWindow : Window
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Copy a Markdown diagnostic report (no secrets or PII) to clipboard.");
+            ImGui.SetTooltip(Loc.T("mgmt.copy_report_tooltip"));
     }
 
     private void DrawSettingsSection()
     {
         if (ImGui.BeginTabBar("WimhSettingsTabs"))
         {
-            if (this.BeginSettingsTab("General", SettingsTab.General))
+            if (this.BeginSettingsTab(Loc.T("mgmt.tab_general"), SettingsTab.General))
             {
                 this.DrawGeneralTab();
                 ImGui.EndTabItem();
             }
 
-            if (this.BeginSettingsTab("Automation", SettingsTab.Automation))
+            if (this.BeginSettingsTab(Loc.T("mgmt.tab_automation"), SettingsTab.Automation))
             {
                 this.DrawAutomationTab();
                 ImGui.EndTabItem();
             }
 
-            if (this.BeginSettingsTab("Shortcuts", SettingsTab.Shortcuts))
+            if (this.BeginSettingsTab(Loc.T("mgmt.tab_shortcuts"), SettingsTab.Shortcuts))
             {
                 this.DrawShortcutsTab();
                 ImGui.EndTabItem();
             }
 
-            if (this.BeginSettingsTab("Recovery", SettingsTab.Recovery))
+            if (this.BeginSettingsTab(Loc.T("mgmt.tab_recovery"), SettingsTab.Recovery))
             {
                 this.DrawRecoveryTab();
                 ImGui.EndTabItem();
             }
 
-            if (this.BeginSettingsTab("View", SettingsTab.View))
+            if (this.BeginSettingsTab(Loc.T("mgmt.tab_view"), SettingsTab.View))
             {
                 this.DrawViewTab();
                 ImGui.EndTabItem();
@@ -233,7 +251,7 @@ internal sealed class ManagementWindow : Window
             this.pendingSettingsTab = null;
         }
 
-        if (ImGui.BeginTabItem(label, flags))
+        if (ImGui.BeginTabItem($"{label}###SettingsTab_{tab}", flags))
         {
             this.activeSettingsTab = tab;
             return true;
@@ -245,7 +263,7 @@ internal sealed class ManagementWindow : Window
     private void DrawGeneralTab()
     {
         var autoApply = this.configuration.AutoApplyAfterLogin;
-        if (ImGui.Checkbox("Auto apply saved defaults after login", ref autoApply))
+        if (ImGui.Checkbox(Loc.T("general.auto_apply"), ref autoApply))
         {
             this.configuration.AutoApplyAfterLogin = autoApply;
             this.configuration.Save();
@@ -254,7 +272,7 @@ internal sealed class ManagementWindow : Window
         }
 
         var openOnLogin = this.configuration.OpenOnLogin;
-        if (ImGui.Checkbox("Open compact control window on login", ref openOnLogin))
+        if (ImGui.Checkbox(Loc.T("general.open_on_login"), ref openOnLogin))
         {
             this.configuration.OpenOnLogin = openOnLogin;
             this.configuration.Save();
@@ -265,10 +283,10 @@ internal sealed class ManagementWindow : Window
         ImGui.Separator();
         WimhWidgets.VerticalSpace(6f);
 
-        ImGui.TextUnformatted($"Saved default preset: {RenderPolicy.PresetLabel(this.coordinator.SavedPolicy.MatchPreset())}");
+        ImGui.TextUnformatted(Loc.Tf("general.saved_preset", DiagnosticPresentation.PresetLabel(this.coordinator.SavedPolicy.MatchPreset())));
         WimhWidgets.VerticalSpace(3f);
 
-        if (ImGui.Button("Reset saved defaults to Full"))
+        if (ImGui.Button(Loc.T("general.reset_full")))
         {
             this.configuration.Game2DUiEnabled = true;
             this.configuration.WorldSpaceUiEnabled = true;
@@ -279,7 +297,7 @@ internal sealed class ManagementWindow : Window
         }
 
         ImGui.SameLine();
-        if (ImGui.Button("Show onboarding card again"))
+        if (ImGui.Button(Loc.T("general.show_onboarding")))
         {
             this.configuration.OnboardingCompleted = false;
             this.configuration.Save();
@@ -292,25 +310,22 @@ internal sealed class ManagementWindow : Window
         var rules = this.configuration.Automation ??= new AutomationSettings();
         var changed = false;
 
-        WimhWidgets.DrawIcon(FontAwesomeIcon.InfoCircle, ImGuiColors.InfoForeground);
-        ImGui.SameLine();
-        WimhWidgets.DrawWrapped(ImGuiColors.InfoForeground, UiText.AutomationPhase2Note);
-        WimhWidgets.VerticalSpace(4f);
-
         var enabled = rules.Enabled;
-        if (ImGui.Checkbox("Enable automatic saving", ref enabled))
+        if (ImGui.Checkbox(Loc.T("auto.enable"), ref enabled))
         {
-            this.coordinator.SetAutomationEnabled(enabled, "settings");
+            rules.Enabled = enabled;
+            this.coordinator.SetAutomationSettings(rules, "settings");
         }
 
-        ImGui.TextColored(ImGuiColors.DalamudGrey, $"Current status: {this.coordinator.AutomationSummary}");
+        ImGui.TextColored(ImGuiColors.DalamudGrey, Loc.Tf("auto.live_status", this.coordinator.GetAutomationStatusLine()));
+        this.DrawLiveContextChips();
 
         WimhWidgets.VerticalSpace(6f);
         ImGui.Separator();
-        ImGui.TextUnformatted("Target layers");
-        ImGui.BulletText("3D world (always included when auto-saving)");
+        ImGui.TextUnformatted(Loc.T("auto.targets_header"));
+        ImGui.BulletText(Loc.T("auto.target_3d_bullet"));
         var suppressWs = rules.SuppressWorldSpaceUi;
-        if (ImGui.Checkbox("Also suppress World-space UI", ref suppressWs))
+        if (ImGui.Checkbox(Loc.T("auto.target_ws"), ref suppressWs))
         {
             rules.SuppressWorldSpaceUi = suppressWs;
             changed = true;
@@ -319,94 +334,179 @@ internal sealed class ManagementWindow : Window
 
         WimhWidgets.VerticalSpace(6f);
         ImGui.Separator();
-        ImGui.TextUnformatted("Auto-save triggers");
+        ImGui.TextUnformatted(Loc.T("auto.group_off"));
 
         var bg = rules.BackgroundEnabled;
-        if (ImGui.Checkbox("When window is in background", ref bg)) { rules.BackgroundEnabled = bg; changed = true; }
+        if (ImGui.Checkbox(Loc.T("auto.bg"), ref bg)) { rules.BackgroundEnabled = bg; changed = true; }
         ImGui.SameLine();
         ImGui.SetNextItemWidth(WimhWidgets.Px(90f));
         var bgDelay = rules.BackgroundDelaySeconds;
-        if (ImGui.InputInt("Delay (s)##BgDelay", ref bgDelay))
+        if (ImGui.InputInt($"{Loc.T("auto.bg_delay")}##BgDelay", ref bgDelay))
         {
             rules.BackgroundDelaySeconds = Math.Clamp(bgDelay, 0, 600);
             changed = true;
         }
 
         var minOnly = rules.MinimizedOnly;
-        if (ImGui.Checkbox("Background trigger: minimized window only", ref minOnly)) { rules.MinimizedOnly = minOnly; changed = true; }
+        if (ImGui.Checkbox(Loc.T("auto.minimized_only"), ref minOnly)) { rules.MinimizedOnly = minOnly; changed = true; }
 
         var afk = rules.AfkEnabled;
-        if (ImGui.Checkbox("When AFK", ref afk)) { rules.AfkEnabled = afk; changed = true; }
+        if (ImGui.Checkbox(Loc.T("auto.afk"), ref afk)) { rules.AfkEnabled = afk; changed = true; }
 
         var idle = rules.IdleEnabled;
-        if (ImGui.Checkbox("When idle", ref idle)) { rules.IdleEnabled = idle; changed = true; }
+        if (ImGui.Checkbox(Loc.T("auto.idle"), ref idle)) { rules.IdleEnabled = idle; changed = true; }
         ImGui.SameLine();
         ImGui.SetNextItemWidth(WimhWidgets.Px(90f));
         var idleDelay = rules.IdleDelaySeconds;
-        if (ImGui.InputInt("Idle (s)##IdleDelay", ref idleDelay))
+        if (ImGui.InputInt($"{Loc.T("auto.idle_delay")}##IdleDelay", ref idleDelay))
         {
             rules.IdleDelaySeconds = Math.Clamp(idleDelay, 10, 3600);
             changed = true;
         }
 
         var crafting = rules.CraftingEnabled;
-        if (ImGui.Checkbox("While crafting", ref crafting)) { rules.CraftingEnabled = crafting; changed = true; }
+        if (ImGui.Checkbox(Loc.T("auto.crafting"), ref crafting)) { rules.CraftingEnabled = crafting; changed = true; }
         ImGui.SameLine();
         ImGui.SetNextItemWidth(WimhWidgets.Px(90f));
         var craftDelay = rules.CraftingDelaySeconds;
-        if (ImGui.InputInt("Delay (s)##CraftDelay", ref craftDelay))
+        if (ImGui.InputInt($"{Loc.T("auto.craft_delay")}##CraftDelay", ref craftDelay))
         {
             rules.CraftingDelaySeconds = Math.Clamp(craftDelay, 0, 300);
             changed = true;
         }
 
         var battery = rules.BatteryOnlyAuto;
-        if (ImGui.Checkbox("Battery power only", ref battery)) { rules.BatteryOnlyAuto = battery; changed = true; }
+        if (ImGui.Checkbox(Loc.T("auto.battery"), ref battery)) { rules.BatteryOnlyAuto = battery; changed = true; }
 
         WimhWidgets.VerticalSpace(6f);
         ImGui.Separator();
-        ImGui.TextUnformatted("Auto-restore triggers (manual OFF still takes priority)");
+        ImGui.TextUnformatted(Loc.T("auto.group_on"));
 
         var rCombat = rules.RestoreOnCombat;
-        if (ImGui.Checkbox("Combat", ref rCombat)) { rules.RestoreOnCombat = rCombat; changed = true; }
+        if (ImGui.Checkbox(Loc.T("auto.restore_combat"), ref rCombat)) { rules.RestoreOnCombat = rCombat; changed = true; }
         ImGui.SameLine();
         var rDuty = rules.RestoreOnDuty;
-        if (ImGui.Checkbox("Duty", ref rDuty)) { rules.RestoreOnDuty = rDuty; changed = true; }
+        if (ImGui.Checkbox(Loc.T("auto.restore_duty"), ref rDuty)) { rules.RestoreOnDuty = rDuty; changed = true; }
         ImGui.SameLine();
         var rCutscene = rules.RestoreOnCutscene;
-        if (ImGui.Checkbox("Cutscene", ref rCutscene)) { rules.RestoreOnCutscene = rCutscene; changed = true; }
+        if (ImGui.Checkbox(Loc.T("auto.restore_cutscene"), ref rCutscene)) { rules.RestoreOnCutscene = rCutscene; changed = true; }
         ImGui.SameLine();
         var rGpose = rules.RestoreOnGpose;
-        if (ImGui.Checkbox("GPose", ref rGpose)) { rules.RestoreOnGpose = rGpose; changed = true; }
+        if (ImGui.Checkbox(Loc.T("auto.restore_gpose"), ref rGpose)) { rules.RestoreOnGpose = rGpose; changed = true; }
         ImGui.SameLine();
         var rPortrait = rules.RestoreOnPortrait;
-        if (ImGui.Checkbox("Portrait", ref rPortrait)) { rules.RestoreOnPortrait = rPortrait; changed = true; }
+        if (ImGui.Checkbox(Loc.T("auto.restore_portrait"), ref rPortrait)) { rules.RestoreOnPortrait = rPortrait; changed = true; }
 
         if (changed)
+            this.coordinator.SetAutomationSettings(rules, "settings");
+
+        WimhWidgets.VerticalSpace(8f);
+        ImGui.Separator();
+        this.DrawFpsAdvisorAndLimiter();
+    }
+
+    private void DrawLiveContextChips()
+    {
+        var ctx = this.contextCollector.LastSnapshot;
+        ImGui.TextColored(ImGuiColors.DalamudGrey2, $"{Loc.T("auto.live_context")}:");
+        ImGui.SameLine();
+        WimhWidgets.StatusBadge(!ctx.IsWindowActive ? "BG" : "Active", !ctx.IsWindowActive ? ImGuiColors.WarningForeground : ImGuiColors.DalamudGrey);
+        if (ctx.IsWindowMinimized) { ImGui.SameLine(); WimhWidgets.StatusBadge("Minimized", ImGuiColors.WarningForeground); }
+        if (ctx.IsAfk) { ImGui.SameLine(); WimhWidgets.StatusBadge("AFK", ImGuiColors.WarningForeground); }
+        if (ctx.IsIdle) { ImGui.SameLine(); WimhWidgets.StatusBadge($"Idle {ctx.IdleSeconds:0}s", ImGuiColors.WarningForeground); }
+        if (ctx.IsCrafting) { ImGui.SameLine(); WimhWidgets.StatusBadge("Crafting", ImGuiColors.InfoForeground); }
+        if (ctx.IsInCombat) { ImGui.SameLine(); WimhWidgets.StatusBadge("Combat", ImGuiColors.ErrorForeground); }
+        if (ctx.IsInDuty) { ImGui.SameLine(); WimhWidgets.StatusBadge("Duty", ImGuiColors.InfoForeground); }
+        if (ctx.IsInCutscene) { ImGui.SameLine(); WimhWidgets.StatusBadge("Cutscene", ImGuiColors.InfoForeground); }
+        if (ctx.IsInGpose) { ImGui.SameLine(); WimhWidgets.StatusBadge("GPose", ImGuiColors.InfoForeground); }
+        if (ctx.IsInPortrait) { ImGui.SameLine(); WimhWidgets.StatusBadge("Portrait", ImGuiColors.InfoForeground); }
+        if (ctx.IsBetweenAreas) { ImGui.SameLine(); WimhWidgets.StatusBadge("Loading", ImGuiColors.WarningForeground); }
+    }
+
+    private void DrawFpsAdvisorAndLimiter()
+    {
+        this.cachedFpsAdvice ??= this.readFpsAdvice();
+        var advice = this.cachedFpsAdvice.Value;
+
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted(Loc.T("auto.fps_advisor_title"));
+        ImGui.SameLine();
+        if (ImGui.SmallButton(Loc.T("common.refresh")))
         {
-            this.configuration.Save();
-            this.coordinator.Evaluate();
+            this.cachedFpsAdvice = this.readFpsAdvice();
+            advice = this.cachedFpsAdvice.Value;
         }
+
+        var color = advice.Severity switch
+        {
+            GameFpsAdviceSeverity.Good => ImGuiColors.SuccessForeground,
+            GameFpsAdviceSeverity.Hint => ImGuiColors.WarningForeground,
+            _ => ImGuiColors.InfoForeground,
+        };
+        WimhWidgets.DrawWrapped(color, advice.Summary);
+        foreach (var rec in advice.Recommendations)
+            ImGui.BulletText(rec);
+
+        if (advice.ChillFramesLoaded)
+        {
+            WimhWidgets.VerticalSpace(2f);
+            WimhWidgets.DrawWrapped(ImGuiColors.InfoForeground, Loc.T("auto.chillframes_notice"));
+        }
+
+        WimhWidgets.VerticalSpace(6f);
+        var ecoFps = this.configuration.EcoFpsLimitEnabled;
+        if (ImGui.Checkbox(Loc.T("auto.eco_fps_enable"), ref ecoFps))
+        {
+            this.configuration.EcoFpsLimitEnabled = ecoFps;
+            this.configuration.Save();
+            this.logBuffer.Push($"Eco FPS limiter {(ecoFps ? "enabled" : "disabled")}.");
+        }
+
+        ImGui.SetNextItemWidth(WimhWidgets.Px(160f));
+        var fps = EcoFpsLimiterPolicy.ClampTargetFps(this.configuration.EcoFpsLimit);
+        if (ImGui.SliderInt(Loc.T("auto.eco_fps_target"), ref fps, EcoFpsLimiterPolicy.MinTargetFps, EcoFpsLimiterPolicy.MaxTargetFps))
+        {
+            this.configuration.EcoFpsLimit = fps;
+            this.configuration.Save();
+        }
+
+        WimhWidgets.DrawHelp(Loc.T("auto.eco_fps_help"));
     }
 
     private void DrawShortcutsTab()
     {
-        ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted("Toggle 3D world:");
-        ImGui.SameLine();
-        this.hotkeys.DrawBinding(HotkeyAction.ToggleWorld3D);
+        if (ImGui.BeginTable("WimhShortcutsTable", 2, ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
+        {
+            ImGui.TableSetupColumn("Action", ImGuiTableColumnFlags.WidthStretch, 1.4f);
+            ImGui.TableSetupColumn("Binding", ImGuiTableColumnFlags.WidthStretch, 1.1f);
 
-        WimhWidgets.VerticalSpace(6f);
-        ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted("Restore all rendering (temporary pause):");
-        ImGui.SameLine();
-        this.hotkeys.DrawBinding(HotkeyAction.RestoreAll);
+            foreach (var action in HotkeyController.Actions)
+            {
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.AlignTextToFramePadding();
+                ImGui.TextUnformatted(HotkeyController.Label(action));
+                ImGui.TableNextColumn();
+                this.hotkeys.DrawBinding(action);
+            }
 
-        var world3DHotkey = this.hotkeys.Get(HotkeyAction.ToggleWorld3D);
-        if (world3DHotkey.IsSet && world3DHotkey == this.hotkeys.Get(HotkeyAction.RestoreAll))
+            ImGui.EndTable();
+        }
+
+        var conflicts = this.hotkeys.GetConflicts();
+        if (conflicts.Count > 0)
         {
             WimhWidgets.VerticalSpace(4f);
-            WimhWidgets.DrawWrapped(ImGuiColors.WarningForeground, "The 3D world and Restore All hotkeys are identical; both actions run together.");
+            foreach (var conflict in conflicts)
+            {
+                WimhWidgets.DrawWrapped(
+                    ImGuiColors.WarningForeground,
+                    Loc.Tf(
+                        "shortcuts.conflict_warning",
+                        HotkeyController.Label(conflict.First),
+                        HotkeyController.Label(conflict.Second),
+                        this.hotkeys.Describe(conflict.First)));
+            }
         }
 
         WimhWidgets.VerticalSpace(8f);
@@ -417,16 +517,17 @@ internal sealed class ManagementWindow : Window
     private void DrawRecoveryTab()
     {
         var showRecoveryBar = this.configuration.ShowRecoveryBar;
-        if (ImGui.Checkbox("Show floating recovery bar when Game 2D UI is OFF", ref showRecoveryBar))
+        if (ImGui.Checkbox(Loc.T("recovery.show_bar"), ref showRecoveryBar))
         {
             this.configuration.ShowRecoveryBar = showRecoveryBar;
             this.configuration.Save();
             this.logBuffer.Push($"Recovery bar {(showRecoveryBar ? "enabled" : "disabled")}");
         }
 
+        var cornerLabels = RecoveryBarLayout.GetLocalizedCornerLabels();
         ImGui.SetNextItemWidth(WimhWidgets.Px(180f));
         var cornerIndex = (int)RecoveryBarLayout.Normalize(this.configuration.RecoveryBarCorner);
-        if (ImGui.Combo("Recovery bar corner", ref cornerIndex, RecoveryBarLayout.CornerLabels, RecoveryBarLayout.CornerLabels.Length))
+        if (ImGui.Combo(Loc.T("recovery.corner"), ref cornerIndex, cornerLabels, cornerLabels.Length))
         {
             this.configuration.RecoveryBarCorner = RecoveryBarLayout.Normalize((RecoveryBarCorner)cornerIndex);
             this.configuration.Save();
@@ -440,7 +541,7 @@ internal sealed class ManagementWindow : Window
         WimhWidgets.VerticalSpace(6f);
 
         var confirm = this.configuration.ConfirmGame2DOff;
-        if (ImGui.Checkbox("Require 15s confirmation before keeping Game 2D UI OFF", ref confirm))
+        if (ImGui.Checkbox(Loc.T("recovery.confirm_2d"), ref confirm))
         {
             this.configuration.ConfirmGame2DOff = confirm;
             this.configuration.Save();
@@ -449,21 +550,30 @@ internal sealed class ManagementWindow : Window
         if (this.configuration.HasConfirmedGame2DOffOnce)
         {
             ImGui.SameLine();
-            if (ImGui.SmallButton("Ask again next time"))
+            if (ImGui.SmallButton(Loc.T("recovery.ask_again")))
             {
                 this.configuration.HasConfirmedGame2DOffOnce = false;
                 this.configuration.Save();
             }
         }
 
-        WimhWidgets.DrawHelp("If no Restore All hotkey is bound, the corner recovery bar is forced visible whenever Game 2D UI is OFF.");
+        WimhWidgets.DrawHelp(Loc.T("recovery.forced_note"));
     }
 
     private void DrawViewTab()
     {
-        ImGui.SetNextItemWidth(WimhWidgets.Px(220f));
-        var modeIndex = Math.Clamp((int)this.configuration.DtrDisplayMode, 0, DtrModeLabels.Length - 1);
-        if (ImGui.Combo("Server info bar (DTR)", ref modeIndex, DtrModeLabels, DtrModeLabels.Length))
+        string[] dtrLabels =
+        [
+            Loc.T("view.dtr_hidden"),
+            Loc.T("view.dtr_compact"),
+            Loc.T("view.dtr_vram_only"),
+            Loc.T("view.dtr_status_only"),
+            Loc.T("view.dtr_detailed"),
+        ];
+
+        ImGui.SetNextItemWidth(WimhWidgets.Px(260f));
+        var modeIndex = Math.Clamp((int)this.configuration.DtrDisplayMode, 0, dtrLabels.Length - 1);
+        if (ImGui.Combo(Loc.T("view.dtr_mode"), ref modeIndex, dtrLabels, dtrLabels.Length))
         {
             var mode = (DtrDisplayMode)modeIndex;
             this.configuration.DtrDisplayMode = mode;
@@ -475,42 +585,26 @@ internal sealed class ManagementWindow : Window
 
         WimhWidgets.VerticalSpace(6f);
         ImGui.Separator();
-        ImGui.TextColored(ImGuiColors.DalamudGrey, "Upcoming Phase 2 options (saved now)");
+        ImGui.TextColored(ImGuiColors.DalamudGrey, Loc.T("view.future_header"));
 
         var blackoutStandby = this.configuration.ShowBlackoutStandby;
-        if (ImGui.Checkbox("Show blackout standby screen", ref blackoutStandby))
+        if (ImGui.Checkbox(Loc.T("view.blackout_standby"), ref blackoutStandby))
         {
             this.configuration.ShowBlackoutStandby = blackoutStandby;
             this.configuration.Save();
         }
 
         var autoTrim = this.configuration.AutoTrimOnMinimize;
-        if (ImGui.Checkbox("Auto-request DXGI Trim when minimized", ref autoTrim))
+        if (ImGui.Checkbox(Loc.T("view.auto_trim"), ref autoTrim))
         {
             this.configuration.AutoTrimOnMinimize = autoTrim;
             this.configuration.Save();
         }
 
         var nvml = this.configuration.EnableNvmlPower;
-        if (ImGui.Checkbox("Enable NVML GPU power/utilization telemetry", ref nvml))
+        if (ImGui.Checkbox(Loc.T("view.nvml"), ref nvml))
         {
             this.configuration.EnableNvmlPower = nvml;
-            this.configuration.Save();
-        }
-
-        var ecoFps = this.configuration.EcoFpsLimitEnabled;
-        if (ImGui.Checkbox("Enable eco FPS limit", ref ecoFps))
-        {
-            this.configuration.EcoFpsLimitEnabled = ecoFps;
-            this.configuration.Save();
-        }
-
-        ImGui.SameLine();
-        ImGui.SetNextItemWidth(WimhWidgets.Px(90f));
-        var fps = this.configuration.EcoFpsLimit;
-        if (ImGui.InputInt("FPS##EcoFps", ref fps))
-        {
-            this.configuration.EcoFpsLimit = Math.Clamp(fps, 1, 240);
             this.configuration.Save();
         }
     }
@@ -519,25 +613,25 @@ internal sealed class ManagementWindow : Window
     {
         if (ImGui.BeginTabBar("WimhDiagnosticsTabs"))
         {
-            if (this.BeginDiagnosticsTab("Hooks", DiagnosticsTab.Hooks))
+            if (this.BeginDiagnosticsTab(Loc.T("mgmt.tab_hooks"), DiagnosticsTab.Hooks))
             {
                 this.DrawHooksTab();
                 ImGui.EndTabItem();
             }
 
-            if (this.BeginDiagnosticsTab("Policy trace", DiagnosticsTab.PolicyTrace))
+            if (this.BeginDiagnosticsTab(Loc.T("mgmt.tab_trace"), DiagnosticsTab.PolicyTrace))
             {
                 this.DrawPolicyTraceTab();
                 ImGui.EndTabItem();
             }
 
-            if (this.BeginDiagnosticsTab("Activity log", DiagnosticsTab.ActivityLog))
+            if (this.BeginDiagnosticsTab(Loc.T("mgmt.tab_activity"), DiagnosticsTab.ActivityLog))
             {
                 this.DrawActivityLogTab();
                 ImGui.EndTabItem();
             }
 
-            if (this.BeginDiagnosticsTab("Developer", DiagnosticsTab.Developer))
+            if (this.BeginDiagnosticsTab(Loc.T("mgmt.tab_developer"), DiagnosticsTab.Developer))
             {
                 this.DrawDeveloperTab();
                 ImGui.EndTabItem();
@@ -556,7 +650,7 @@ internal sealed class ManagementWindow : Window
             this.pendingDiagnosticsTab = null;
         }
 
-        if (ImGui.BeginTabItem(label, flags))
+        if (ImGui.BeginTabItem($"{label}###DiagnosticsTab_{tab}", flags))
         {
             this.activeDiagnosticsTab = tab;
             return true;
@@ -573,20 +667,20 @@ internal sealed class ManagementWindow : Window
         var game2D = this.renderHooks.Game2DUi.Diagnostics;
         var worldSpace = this.renderHooks.WorldSpaceUi.Diagnostics;
         var world3D = this.renderHooks.World3D.Diagnostics;
-        var gpu = this.telemetry.Snapshot;
+        var snap = this.telemetryCoordinator.Snapshot;
 
         if (ImGui.BeginTable("WimhHooksTable", 8,
             ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg |
             ImGuiTableFlags.Resizable | ImGuiTableFlags.SizingStretchProp))
         {
-            ImGui.TableSetupColumn("Area", ImGuiTableColumnFlags.WidthStretch, 1.1f);
-            ImGui.TableSetupColumn("Saved", ImGuiTableColumnFlags.WidthStretch, 0.55f);
-            ImGui.TableSetupColumn("Effective", ImGuiTableColumnFlags.WidthStretch, 0.65f);
-            ImGui.TableSetupColumn("Source", ImGuiTableColumnFlags.WidthStretch, 1.2f);
-            ImGui.TableSetupColumn("Hook", ImGuiTableColumnFlags.WidthStretch, 1.1f);
-            ImGui.TableSetupColumn("Calls", ImGuiTableColumnFlags.WidthStretch, 0.7f);
-            ImGui.TableSetupColumn("Suppressions", ImGuiTableColumnFlags.WidthStretch, 0.9f);
-            ImGui.TableSetupColumn("Last call", ImGuiTableColumnFlags.WidthStretch, 0.85f);
+            ImGui.TableSetupColumn(Loc.T("diag.col_area"), ImGuiTableColumnFlags.WidthStretch, 1.1f);
+            ImGui.TableSetupColumn(Loc.T("diag.col_saved"), ImGuiTableColumnFlags.WidthStretch, 0.55f);
+            ImGui.TableSetupColumn(Loc.T("diag.col_effective"), ImGuiTableColumnFlags.WidthStretch, 0.65f);
+            ImGui.TableSetupColumn(Loc.T("diag.col_source"), ImGuiTableColumnFlags.WidthStretch, 1.2f);
+            ImGui.TableSetupColumn(Loc.T("diag.col_hook"), ImGuiTableColumnFlags.WidthStretch, 1.1f);
+            ImGui.TableSetupColumn(Loc.T("diag.col_calls"), ImGuiTableColumnFlags.WidthStretch, 0.7f);
+            ImGui.TableSetupColumn(Loc.T("diag.col_suppressions"), ImGuiTableColumnFlags.WidthStretch, 0.9f);
+            ImGui.TableSetupColumn(Loc.T("diag.col_last_call"), ImGuiTableColumnFlags.WidthStretch, 0.85f);
             ImGui.TableHeadersRow();
 
             DrawHookRow("Game 2D UI", saved.Game2DUiEnabled, decision.Game2DUi, game2D, now);
@@ -605,13 +699,11 @@ internal sealed class ManagementWindow : Window
         ImGui.Separator();
         WimhWidgets.VerticalSpace(4f);
 
-        var sampleAge = gpu.SampledAtUtc is null ? "unavailable" : DiagnosticPresentation.Age(gpu.SampledAtUtc, now);
-        ImGui.TextWrapped(gpu.Available
-            ? $"GPU telemetry: {gpu.VramMb:N0} MB / budget {gpu.BudgetMb:N0} MB ({gpu.Status}). Sample age: {sampleAge}."
-            : $"GPU telemetry unavailable: {gpu.Status}. Sample age: {sampleAge}.");
+        ImGui.TextUnformatted($"{snap.PrimaryText}   |   {snap.SecondaryText}");
+        ImGui.TextColored(ImGuiColors.DalamudGrey, $"GPU: {snap.GpuStatus} ({snap.GpuEngineInstanceCount} engines) | DXGI: {snap.VramStatus}");
         WimhWidgets.DrawHelp(UiText.BudgetHelp);
 
-        if (ImGui.Button("Manual DXGI Trim"))
+        if (ImGui.Button(Loc.T("diag.manual_trim")))
         {
             this.telemetry.RequestTrim(out var message);
             this.logBuffer.Push(message);
@@ -620,14 +712,69 @@ internal sealed class ManagementWindow : Window
         ImGui.SameLine();
         WimhWidgets.DrawHelp(UiText.TrimHelp);
 
+        WimhWidgets.VerticalSpace(6f);
+        ImGui.Separator();
+        this.DrawMeasureEffectSection();
+
         var leases = this.coordinator.ExternalLeases.ActiveOwners(now);
         if (leases.Length > 0)
         {
             WimhWidgets.VerticalSpace(6f);
             ImGui.Separator();
-            ImGui.TextUnformatted("Active external restore leases:");
+            ImGui.TextUnformatted(Loc.T("diag.active_leases"));
             foreach (var (owner, expiresUtc) in leases)
                 ImGui.BulletText($"{owner} until {expiresUtc.ToLocalTime():HH:mm:ss}");
+        }
+    }
+
+    private void DrawMeasureEffectSection()
+    {
+        ImGui.TextUnformatted(Loc.T("diag.measure_title"));
+        WimhWidgets.DrawHelp(Loc.T("diag.measure_help"));
+
+        var isRunning = this.effectMeasurer.IsRunning;
+        if (!isRunning)
+        {
+            if (ImGui.Button(Loc.T("diag.measure_start")))
+                this.startEffectMeasurement();
+        }
+        else
+        {
+            var tick = this.getLastEffectTick();
+            var progress = tick is { } t ? (float)Math.Clamp(t.Progress, 0.0, 1.0) : 0f;
+            var status = tick?.StatusText ?? "Measuring...";
+            ImGui.PushStyleColor(ImGuiCol.PlotHistogram, ImGuiColors.InfoForeground);
+            ImGui.ProgressBar(progress, new Vector2(WimhWidgets.Px(320f), WimhWidgets.Px(18f)), status);
+            ImGui.PopStyleColor();
+            ImGui.SameLine();
+            if (ImGui.Button(Loc.T("common.cancel")))
+                this.cancelEffectMeasurement();
+        }
+
+        if (this.effectMeasurer.LastResult is { } result)
+        {
+            WimhWidgets.VerticalSpace(3f);
+            if (!string.IsNullOrWhiteSpace(result.AbortReason))
+            {
+                WimhWidgets.DrawWrapped(ImGuiColors.WarningForeground, result.AbortReason);
+            }
+            else
+            {
+                var onGpu = GpuMetricsMath.FormatGpuPercent(result.OnGpuMedian);
+                var offGpu = GpuMetricsMath.FormatGpuPercent(result.OffGpuMedian);
+                var onFps = result.OnFpsMedian > 0 ? GpuMetricsMath.FormatFps(result.OnFpsMedian) : "-- FPS";
+                var offFps = result.OffFpsMedian > 0 ? GpuMetricsMath.FormatFps(result.OffFpsMedian) : "-- FPS";
+                var onVram = GpuMetricsMath.FormatVramShort(result.OnVramMedianMb.HasValue, result.OnVramMedianMb ?? 0);
+                var offVram = GpuMetricsMath.FormatVramShort(result.OffVramMedianMb.HasValue, result.OffVramMedianMb ?? 0);
+                var delta = GpuMetricsMath.ComputeVramDeltaMb(result.OnVramMedianMb, result.OffVramMedianMb);
+                var deltaText = delta is { } d ? $"{(d >= 0 ? "+" : "")}{d:N0} MB" : "--";
+
+                ImGui.BulletText(Loc.Tf("diag.measure_result_gpu", onGpu, offGpu));
+                ImGui.BulletText(Loc.Tf("diag.measure_result_fps", onFps, offFps));
+                ImGui.BulletText(Loc.Tf("diag.measure_result_vram", onVram, offVram, deltaText));
+                ImGui.TextColored(ImGuiColors.DalamudGrey, Loc.Tf("diag.measure_samples", result.OnSamples, result.OffSamples));
+                WimhWidgets.DrawHelp(Loc.T("diag.measure_note"));
+            }
         }
     }
 
@@ -689,7 +836,7 @@ internal sealed class ManagementWindow : Window
 
     private void DrawPolicyTraceTab()
     {
-        if (ImGui.Button("Clear trace"))
+        if (ImGui.Button(Loc.T("diag.clear_trace")))
         {
             this.coordinator.Trace.Clear();
             this.cachedTrace = null;
@@ -699,7 +846,7 @@ internal sealed class ManagementWindow : Window
         var entries = this.RefreshTrace();
         ImGui.SameLine();
         ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted($"Showing {entries.Length} of max {PolicyTraceBuffer.DefaultCapacity} transitions");
+        ImGui.TextUnformatted(Loc.Tf("diag.trace_count", entries.Length, PolicyTraceBuffer.DefaultCapacity));
 
         if (ImGui.BeginTable("WimhTraceTable", 6,
             ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY |
@@ -707,12 +854,12 @@ internal sealed class ManagementWindow : Window
             new Vector2(0f, -1f)))
         {
             ImGui.TableSetupScrollFreeze(0, 1);
-            ImGui.TableSetupColumn("Time", ImGuiTableColumnFlags.WidthFixed, WimhWidgets.Px(72f));
-            ImGui.TableSetupColumn("Area", ImGuiTableColumnFlags.WidthStretch, 0.9f);
-            ImGui.TableSetupColumn("State", ImGuiTableColumnFlags.WidthFixed, WimhWidgets.Px(54f));
-            ImGui.TableSetupColumn("Source", ImGuiTableColumnFlags.WidthStretch, 0.8f);
-            ImGui.TableSetupColumn("Reason", ImGuiTableColumnFlags.WidthStretch, 1.0f);
-            ImGui.TableSetupColumn("Detail", ImGuiTableColumnFlags.WidthStretch, 1.6f);
+            ImGui.TableSetupColumn(Loc.T("diag.col_time"), ImGuiTableColumnFlags.WidthFixed, WimhWidgets.Px(72f));
+            ImGui.TableSetupColumn(Loc.T("diag.col_area"), ImGuiTableColumnFlags.WidthStretch, 0.9f);
+            ImGui.TableSetupColumn(Loc.T("diag.col_state"), ImGuiTableColumnFlags.WidthFixed, WimhWidgets.Px(54f));
+            ImGui.TableSetupColumn(Loc.T("diag.col_source"), ImGuiTableColumnFlags.WidthStretch, 0.8f);
+            ImGui.TableSetupColumn(Loc.T("diag.col_reason"), ImGuiTableColumnFlags.WidthStretch, 1.0f);
+            ImGui.TableSetupColumn(Loc.T("diag.col_detail"), ImGuiTableColumnFlags.WidthStretch, 1.6f);
             ImGui.TableHeadersRow();
 
             for (var i = entries.Length - 1; i >= 0; i--)
@@ -739,20 +886,21 @@ internal sealed class ManagementWindow : Window
 
     private void DrawActivityLogTab()
     {
-        for (var i = 0; i < DiagnosticPresentation.ActivityCategoryLabels.Length; i++)
+        var categoryLabels = DiagnosticPresentation.GetActivityCategoryLabels();
+        for (var i = 0; i < categoryLabels.Length; i++)
         {
             if (i > 0)
                 ImGui.SameLine();
             var cat = (ActivityLogCategory)i;
-            if (WimhWidgets.FilterChip(DiagnosticPresentation.ActivityCategoryLabels[i], this.logCategory == cat))
+            if (WimhWidgets.FilterChip(categoryLabels[i], this.logCategory == cat))
                 this.logCategory = cat;
         }
 
         WimhWidgets.VerticalSpace(3f);
 
-        ImGui.Checkbox($"Show all ({PluginLogBuffer.Capacity:N0})", ref this.showAllActivity);
+        ImGui.Checkbox(Loc.Tf("diag.log_all", PluginLogBuffer.Capacity.ToString("N0")), ref this.showAllActivity);
         ImGui.SameLine();
-        if (ImGui.Checkbox("Auto-scroll", ref this.autoScrollActivity) && this.autoScrollActivity)
+        if (ImGui.Checkbox(Loc.T("diag.log_autoscroll"), ref this.autoScrollActivity) && this.autoScrollActivity)
             this.scrollActivityToBottom = true;
 
         var snapshot = this.RefreshActivity();
@@ -761,14 +909,14 @@ internal sealed class ManagementWindow : Window
             : snapshot.Lines.Where(line => DiagnosticPresentation.MatchesLogCategory(line, this.logCategory)).ToArray();
 
         ImGui.SameLine();
-        if (ImGui.Button("Copy"))
+        if (ImGui.Button(Loc.T("common.copy")))
         {
             ImGui.SetClipboardText(string.Join(Environment.NewLine, filtered));
             this.logCopiedAtUtc = DateTime.UtcNow;
         }
 
         ImGui.SameLine();
-        if (ImGui.Button("Clear"))
+        if (ImGui.Button(Loc.T("common.clear")))
         {
             this.logBuffer.Clear();
             snapshot = this.RefreshActivity();
@@ -779,17 +927,17 @@ internal sealed class ManagementWindow : Window
         {
             ImGui.SameLine();
             ImGui.AlignTextToFramePadding();
-            ImGui.TextColored(ImGuiColors.SuccessForeground, "Copied");
+            ImGui.TextColored(ImGuiColors.SuccessForeground, Loc.T("common.copied"));
         }
 
         ImGui.TextColored(
             ImGuiColors.DalamudGrey,
-            $"Showing {filtered.Length:N0} entries (buffer total: {snapshot.TotalCount:N0})");
+            Loc.Tf("diag.log_count", filtered.Length.ToString("N0"), snapshot.TotalCount.ToString("N0")));
 
         if (ImGui.BeginChild("WimhActivityLines", new Vector2(0f, -1f), true))
         {
             if (filtered.Length == 0)
-                ImGui.TextWrapped("No matching activity recorded.");
+                ImGui.TextWrapped(Loc.T("diag.log_empty"));
 
             ImGui.PushTextWrapPos(0f);
             foreach (var line in filtered)
@@ -863,10 +1011,8 @@ internal sealed class ManagementWindow : Window
     private string BuildDiagnosticReport()
     {
         var now = DateTime.UtcNow;
-        var gpu = this.telemetry.Snapshot;
-        var gpuSummary = gpu.Available
-            ? $"VRAM {gpu.VramMb:N0} / {gpu.BudgetMb:N0} MB ({gpu.Status})"
-            : $"Unavailable ({gpu.Status})";
+        var snap = this.telemetryCoordinator.Snapshot;
+        var gpuSummary = $"{snap.PrimaryText} | {snap.SecondaryText} (PDH: {snap.GpuStatus}, DXGI: {snap.VramStatus})";
 
         var input = new DiagnosticReportInput(
             GeneratedUtc: now,
@@ -874,7 +1020,7 @@ internal sealed class ManagementWindow : Window
             GameVersion: null,
             Decision: this.coordinator.CurrentDecision,
             SavedPolicy: this.coordinator.SavedPolicy,
-            AutomationSummary: this.coordinator.AutomationSummary,
+            AutomationSummary: this.coordinator.GetAutomationStatusLine(),
             AutomationEnabled: this.configuration.Automation?.Enabled ?? false,
             Game2D: this.renderHooks.Game2DUi.Diagnostics,
             WorldSpaceUi: this.renderHooks.WorldSpaceUi.Diagnostics,

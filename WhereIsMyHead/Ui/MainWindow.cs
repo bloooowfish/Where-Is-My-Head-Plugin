@@ -7,7 +7,9 @@ using Dalamud.Interface.Colors;
 using Dalamud.Interface.Windowing;
 using WhereIsMyHead.Gpu;
 using WhereIsMyHead.Hooking;
+using WhereIsMyHead.Localization;
 using WhereIsMyHead.Runtime;
+using WhereIsMyHead.Telemetry;
 
 namespace WhereIsMyHead.Ui;
 
@@ -18,6 +20,7 @@ internal sealed class MainWindow : Window
     private readonly RenderPolicyCoordinator coordinator;
     private readonly HotkeyController hotkeys;
     private readonly GpuTelemetryService telemetry;
+    private readonly TelemetryCoordinator telemetryCoordinator;
     private readonly PluginLogBuffer logBuffer;
     private readonly Action<SettingsTab> openSettings;
     private readonly Action<DiagnosticsTab> openDiagnostics;
@@ -31,6 +34,7 @@ internal sealed class MainWindow : Window
         RenderPolicyCoordinator coordinator,
         HotkeyController hotkeys,
         GpuTelemetryService telemetry,
+        TelemetryCoordinator telemetryCoordinator,
         PluginLogBuffer logBuffer,
         Action<SettingsTab> openSettings,
         Action<DiagnosticsTab> openDiagnostics,
@@ -42,6 +46,7 @@ internal sealed class MainWindow : Window
         this.coordinator = coordinator;
         this.hotkeys = hotkeys;
         this.telemetry = telemetry;
+        this.telemetryCoordinator = telemetryCoordinator;
         this.logBuffer = logBuffer;
         this.openSettings = openSettings;
         this.openDiagnostics = openDiagnostics;
@@ -49,7 +54,7 @@ internal sealed class MainWindow : Window
 
         this.AllowBackgroundBlur = false;
         this.AllowClickthrough = false;
-        this.Size = new Vector2(375f, 430f);
+        this.Size = new Vector2(375f, 450f);
         this.SizeCondition = ImGuiCond.FirstUseEver;
         this.SizeConstraints = new WindowSizeConstraints
         {
@@ -60,13 +65,13 @@ internal sealed class MainWindow : Window
         this.TitleBarButtons.Add(new TitleBarButton
         {
             Icon = FontAwesomeIcon.Cog,
-            ShowTooltip = () => ImGui.SetTooltip("Open Settings"),
+            ShowTooltip = () => ImGui.SetTooltip(Loc.T("main.tooltip_settings")),
             Click = _ => this.openSettings(SettingsTab.General),
         });
         this.TitleBarButtons.Add(new TitleBarButton
         {
             Icon = FontAwesomeIcon.Stethoscope,
-            ShowTooltip = () => ImGui.SetTooltip("Open Diagnostics"),
+            ShowTooltip = () => ImGui.SetTooltip(Loc.T("main.tooltip_diagnostics")),
             Click = _ => this.openDiagnostics(DiagnosticsTab.Hooks),
         });
     }
@@ -127,7 +132,7 @@ internal sealed class MainWindow : Window
         this.DrawTelemetryStrip();
 
         WimhWidgets.VerticalSpace(6f);
-        this.DrawActionBar(decision, now);
+        this.DrawActionBar(decision);
     }
 
     internal static bool IsCutsceneActive() =>
@@ -144,14 +149,16 @@ internal sealed class MainWindow : Window
 
         var suffix = string.Empty;
         if (decision.Status == OverallStatus.Saving && this.coordinator.SavingStartedUtc is { } started)
+        {
             suffix = $" · {DiagnosticPresentation.FormatDuration(now - started)}";
+        }
         else
         {
             var manual = this.coordinator.GetManualOverrideSnapshot();
             if (manual.IsTemporarilyRestored &&
                 manual.RestoreExpiresUtc is { } expires &&
                 expires > now)
-                suffix = $" · {DiagnosticPresentation.FormatDuration(expires - now)} left";
+                suffix = $" · {Loc.Tf("status.left_suffix", DiagnosticPresentation.FormatDuration(expires - now))}";
         }
 
         ImGui.AlignTextToFramePadding();
@@ -180,7 +187,7 @@ internal sealed class MainWindow : Window
         if (stalled)
         {
             ImGui.PushStyleColor(ImGuiCol.PlotHistogram, ImGuiColors.WarningForeground);
-            ImGui.ProgressBar(0f, new Vector2(-1f, WimhWidgets.Px(16f)), "Waiting for the game to render");
+            ImGui.ProgressBar(0f, new Vector2(-1f, WimhWidgets.Px(16f)), Loc.T("main.warmup_waiting"));
             ImGui.PopStyleColor();
         }
         else
@@ -189,7 +196,7 @@ internal sealed class MainWindow : Window
             var count = Math.Min(world3D.ObservationCount, target);
             var fraction = count / (float)target;
             ImGui.PushStyleColor(ImGuiCol.PlotHistogram, ImGuiColors.InfoForeground);
-            ImGui.ProgressBar(fraction, new Vector2(-1f, WimhWidgets.Px(16f)), $"3D warmup {count}/{target}");
+            ImGui.ProgressBar(fraction, new Vector2(-1f, WimhWidgets.Px(16f)), Loc.Tf("main.warmup_progress", count, target));
             ImGui.PopStyleColor();
         }
     }
@@ -215,13 +222,14 @@ internal sealed class MainWindow : Window
             WimhWidgets.DrawIcon(FontAwesomeIcon.ExclamationTriangle, ImGuiColors.ErrorForeground);
             ImGui.SameLine();
             ImGui.AlignTextToFramePadding();
-            ImGui.TextUnformatted("Hook issue detected.");
+            ImGui.TextUnformatted(Loc.T("main.hook_issue"));
             ImGui.SameLine();
-            var diagWidth = WimhWidgets.Px(84f);
+            var diagLabel = Loc.T("common.diagnostics");
+            var diagWidth = Math.Max(WimhWidgets.Px(74f), ImGui.CalcTextSize(diagLabel).X + WimhWidgets.Px(14f));
             var targetX = ImGui.GetWindowContentRegionMax().X - diagWidth;
             if (targetX > ImGui.GetCursorPosX())
                 ImGui.SetCursorPosX(targetX);
-            if (ImGui.SmallButton("Diagnostics"))
+            if (ImGui.SmallButton(diagLabel))
                 this.openDiagnostics(DiagnosticsTab.Hooks);
         }
 
@@ -232,9 +240,10 @@ internal sealed class MainWindow : Window
 
     private void DrawOnboardingCard()
     {
+        var body = UiText.OnboardingBody;
         var pad = WimhWidgets.Px(10f, 8f);
         var wrapWidth = Math.Max(WimhWidgets.Px(120f), ImGui.GetContentRegionAvail().X - pad.X * 2f);
-        var bodyHeight = ImGui.CalcTextSize(UiText.OnboardingBody, false, wrapWidth).Y;
+        var bodyHeight = ImGui.CalcTextSize(body, false, wrapWidth).Y;
         var lineHeight = ImGui.GetTextLineHeight();
         var frameHeight = ImGui.GetFrameHeight();
         var cardHeight = pad.Y * 2f + lineHeight + bodyHeight + frameHeight * 2f + WimhWidgets.Px(18f);
@@ -248,11 +257,11 @@ internal sealed class MainWindow : Window
 
         if (ImGui.BeginChild("WimhOnboardingCard", new Vector2(-1f, cardHeight), true, ImGuiWindowFlags.NoScrollbar))
         {
-            ImGui.TextColored(ImGuiColors.InfoForeground, "First-time setup");
-            ImGui.TextWrapped(UiText.OnboardingBody);
+            ImGui.TextColored(ImGuiColors.InfoForeground, Loc.T("main.onboarding_title"));
+            ImGui.TextWrapped(body);
             WimhWidgets.VerticalSpace(3f);
 
-            if (ImGui.SmallButton("Auto-save 3D only"))
+            if (ImGui.SmallButton(Loc.T("main.onboarding_auto_3d")))
             {
                 this.configuration.Automation ??= new AutomationSettings();
                 this.configuration.Automation.SuppressWorldSpaceUi = false;
@@ -262,7 +271,7 @@ internal sealed class MainWindow : Window
             }
 
             ImGui.SameLine();
-            if (ImGui.SmallButton("Stay manual"))
+            if (ImGui.SmallButton(Loc.T("main.onboarding_stay_manual")))
             {
                 this.configuration.OnboardingCompleted = true;
                 this.coordinator.SetAutomationEnabled(false, "onboarding");
@@ -270,7 +279,7 @@ internal sealed class MainWindow : Window
             }
 
             WimhWidgets.VerticalSpace(2f);
-            if (ImGui.SmallButton("Configure automation rules..."))
+            if (ImGui.SmallButton(Loc.T("main.onboarding_configure")))
             {
                 this.configuration.OnboardingCompleted = true;
                 this.configuration.Save();
@@ -293,13 +302,14 @@ internal sealed class MainWindow : Window
         if (ImGui.BeginChild("WimhSavedBanner", new Vector2(-1f, WimhWidgets.Px(42f)), true, ImGuiWindowFlags.NoScrollbar))
         {
             ImGui.AlignTextToFramePadding();
-            ImGui.TextColored(ImGuiColors.WarningForeground, "Saved defaults not applied yet.");
+            ImGui.TextColored(ImGuiColors.WarningForeground, Loc.T("main.saved_not_applied"));
             ImGui.SameLine();
-            var applyWidth = WimhWidgets.Px(86f);
+            var applyLabel = Loc.T("common.apply_saved");
+            var applyWidth = Math.Max(WimhWidgets.Px(80f), ImGui.CalcTextSize(applyLabel).X + WimhWidgets.Px(14f));
             var targetX = ImGui.GetWindowContentRegionMax().X - applyWidth;
             if (targetX > ImGui.GetCursorPosX())
                 ImGui.SetCursorPosX(targetX);
-            if (ImGui.SmallButton("Apply saved"))
+            if (ImGui.SmallButton(applyLabel))
                 this.coordinator.ApplySaved("window");
         }
 
@@ -316,16 +326,16 @@ internal sealed class MainWindow : Window
         var showSave = effective != saved;
         var buttonWidth = Math.Max(WimhWidgets.Px(54f), (avail - spacing * 3f) / 4f);
 
-        if (WimhWidgets.PresetButton("Full", currentPreset == RenderPreset.Full, buttonWidth))
+        if (WimhWidgets.PresetButton(Loc.T("preset.full"), currentPreset == RenderPreset.Full, buttonWidth))
             this.coordinator.SetPreset(RenderPreset.Full, "preset bar");
         ImGui.SameLine();
-        if (WimhWidgets.PresetButton("3D off", currentPreset == RenderPreset.Eco3D, buttonWidth))
+        if (WimhWidgets.PresetButton(Loc.T("preset.eco3d"), currentPreset == RenderPreset.Eco3D, buttonWidth))
             this.coordinator.SetPreset(RenderPreset.Eco3D, "preset bar");
         ImGui.SameLine();
-        if (WimhWidgets.PresetButton("UI only", currentPreset == RenderPreset.UiOnly, buttonWidth))
+        if (WimhWidgets.PresetButton(Loc.T("preset.uionly"), currentPreset == RenderPreset.UiOnly, buttonWidth))
             this.coordinator.SetPreset(RenderPreset.UiOnly, "preset bar");
         ImGui.SameLine();
-        if (WimhWidgets.PresetButton("Blackout", currentPreset == RenderPreset.Blackout, buttonWidth))
+        if (WimhWidgets.PresetButton(Loc.T("preset.blackout"), currentPreset == RenderPreset.Blackout, buttonWidth))
         {
             if (effective.Game2DUiEnabled)
                 this.applyGame2DOffWithConfirm(() => this.coordinator.SetPreset(RenderPreset.Blackout, "preset bar"));
@@ -336,16 +346,17 @@ internal sealed class MainWindow : Window
         if (showSave)
         {
             WimhWidgets.VerticalSpace(2f);
-            ImGui.TextColored(ImGuiColors.WarningForeground, "Session differs from saved default.");
+            ImGui.TextColored(ImGuiColors.WarningForeground, Loc.T("preset.differs_saved"));
             ImGui.SameLine();
-            var saveWidth = Math.Max(WimhWidgets.Px(96f), ImGui.CalcTextSize("Save default").X + WimhWidgets.Px(16f));
+            var saveLabel = Loc.T("common.save_default");
+            var saveWidth = Math.Max(WimhWidgets.Px(90f), ImGui.CalcTextSize(saveLabel).X + WimhWidgets.Px(16f));
             var targetX = ImGui.GetWindowContentRegionMax().X - saveWidth;
             if (targetX > ImGui.GetCursorPosX())
                 ImGui.SetCursorPosX(targetX);
-            if (ImGui.SmallButton("Save default"))
+            if (ImGui.SmallButton(saveLabel))
                 this.coordinator.SaveCurrentAsDefault("preset bar");
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Save the current session layers as your login default.");
+                ImGui.SetTooltip(Loc.T("preset.save_tooltip"));
         }
     }
 
@@ -360,7 +371,7 @@ internal sealed class MainWindow : Window
 
     private void DrawLayerRow(AreaDecision area)
     {
-        var label = RenderPolicy.Label(area.Area);
+        var label = DiagnosticPresentation.AreaLabel(area.Area);
         var next = WimhWidgets.ToggleSwitch($"##LayerSwitch_{area.Area}", area.Enabled, out var clicked);
         ImGui.SameLine();
         ImGui.AlignTextToFramePadding();
@@ -385,9 +396,8 @@ internal sealed class MainWindow : Window
 
     private void DrawHotkeyConflict()
     {
-        var world3DHotkey = this.hotkeys.Get(HotkeyAction.ToggleWorld3D);
-        if (world3DHotkey.IsSet && world3DHotkey == this.hotkeys.Get(HotkeyAction.RestoreAll))
-            WimhWidgets.DrawWrapped(ImGuiColors.WarningForeground, "3D world and Restore All share the same hotkey.");
+        if (this.hotkeys.GetConflicts().Count > 0)
+            WimhWidgets.DrawWrapped(ImGuiColors.WarningForeground, Loc.T("main.hotkey_conflict_short"));
     }
 
     private void DrawGame2DUiNotice(PolicyDecision decision)
@@ -415,95 +425,97 @@ internal sealed class MainWindow : Window
 
         ImGui.SameLine();
         ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted("Auto-saving");
+        ImGui.TextUnformatted(Loc.T("main.auto_saving"));
 
         ImGui.SameLine();
         var configureWidth = WimhWidgets.Px(26f);
         var targetX = ImGui.GetWindowContentRegionMax().X - configureWidth;
         if (targetX > ImGui.GetCursorPosX())
             ImGui.SetCursorPosX(targetX);
-        if (WimhWidgets.IconButton("OpenAutomationTab", FontAwesomeIcon.SlidersH, "Configure automation rules", new Vector2(configureWidth, 0f)))
+        if (WimhWidgets.IconButton("OpenAutomationTab", FontAwesomeIcon.SlidersH, Loc.T("main.auto_configure_tooltip"), new Vector2(configureWidth, 0f)))
             this.openSettings(SettingsTab.Automation);
 
-        ImGui.TextColored(ImGuiColors.DalamudGrey, this.coordinator.AutomationSummary);
+        ImGui.TextColored(ImGuiColors.DalamudGrey, this.coordinator.GetAutomationStatusLine());
     }
 
     private void DrawTelemetryStrip()
     {
-        var gpu = this.telemetry.Snapshot;
-        var vramText = gpu.Available
-            ? $"VRAM {gpu.VramMb:N0} / {gpu.BudgetMb:N0} MB"
-            : "VRAM --";
+        var snap = this.telemetryCoordinator.Snapshot;
 
         ImGui.AlignTextToFramePadding();
-        ImGui.TextColored(ImGuiColors.DalamudGrey2, "GPU --");
+        ImGui.TextUnformatted(snap.PrimaryText);
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("GPU utilization / power telemetry is not yet enabled (Phase 2).");
+        {
+            ImGui.SetTooltip(snap.GpuAvailable
+                ? Loc.Tf("main.gpu_tooltip_detail", $"{snap.GpuStatus} ({snap.GpuEngineInstanceCount})")
+                : $"{Loc.T("main.gpu_tooltip")} ({snap.GpuStatus})");
+        }
 
         ImGui.SameLine();
-        ImGui.TextColored(ImGuiColors.DalamudGrey, "|");
-        ImGui.SameLine();
-        ImGui.TextUnformatted(vramText);
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(gpu.Available ? $"{UiText.BudgetHelp}" : $"VRAM unavailable: {gpu.Status}");
-
-        ImGui.SameLine();
-        var trimWidth = WimhWidgets.Px(54f);
+        var trimLabel = Loc.T("common.trim");
+        var trimWidth = Math.Max(WimhWidgets.Px(50f), ImGui.CalcTextSize(trimLabel).X + WimhWidgets.Px(14f));
         var targetX = ImGui.GetWindowContentRegionMax().X - trimWidth;
         if (targetX > ImGui.GetCursorPosX())
             ImGui.SetCursorPosX(targetX);
-        if (ImGui.SmallButton("Trim"))
+        if (ImGui.SmallButton(trimLabel))
         {
             this.telemetry.RequestTrim(out var message);
             this.logBuffer.Push(message);
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip($"Request DXGI Trim. {UiText.TrimHelp}");
+            ImGui.SetTooltip(Loc.T("main.trim_tooltip"));
+
+        ImGui.TextColored(ImGuiColors.DalamudGrey2, snap.SecondaryText);
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(snap.VramAvailable
+                ? UiText.BudgetHelp
+                : Loc.Tf("main.vram_tooltip_unavail", snap.VramStatus));
+        }
     }
 
-    private void DrawActionBar(PolicyDecision decision, DateTime now)
+    private void DrawActionBar(PolicyDecision decision)
     {
         var manual = this.coordinator.GetManualOverrideSnapshot();
         var isPaused = manual.IsTemporarilyRestored || manual.HasAnyOverride;
         var avail = ImGui.GetContentRegionAvail().X;
-        var pauseWidth = WimhWidgets.Px(84f);
+        var pauseLabel = $"{Loc.T("common.pause_menu")} ▾";
+        var pauseWidth = Math.Max(WimhWidgets.Px(88f), ImGui.CalcTextSize(pauseLabel).X + WimhWidgets.Px(18f));
         var spacing = ImGui.GetStyle().ItemSpacing.X;
         var primaryWidth = Math.Max(WimhWidgets.Px(120f), avail - pauseWidth - spacing);
 
         if (decision.IsAnySuppressed || !isPaused)
         {
-            if (ImGui.Button("Restore all", new Vector2(primaryWidth, WimhWidgets.Px(28f))))
+            if (ImGui.Button(Loc.T("common.restore_all"), new Vector2(primaryWidth, WimhWidgets.Px(28f))))
                 this.coordinator.RestoreAllTemporary(source: "window");
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Temporarily pause saving and turn all rendering ON without changing saved defaults.");
+                ImGui.SetTooltip(Loc.T("main.restore_tooltip"));
         }
         else
         {
-            if (ImGui.Button("Resume saving", new Vector2(primaryWidth, WimhWidgets.Px(28f))))
+            if (ImGui.Button(Loc.T("common.resume_saving"), new Vector2(primaryWidth, WimhWidgets.Px(28f))))
                 this.coordinator.ResumeSaving("window");
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Clear temporary pause / manual overrides and return to Automation or Saved defaults.");
+                ImGui.SetTooltip(Loc.T("main.resume_tooltip"));
         }
 
         ImGui.SameLine();
-        if (ImGui.Button("Pause ▾", new Vector2(pauseWidth, WimhWidgets.Px(28f))))
+        if (ImGui.Button(pauseLabel, new Vector2(pauseWidth, WimhWidgets.Px(28f))))
             ImGui.OpenPopup("WimhPausePopup");
 
         if (ImGui.BeginPopup("WimhPausePopup"))
         {
-            if (ImGui.MenuItem("Pause 15m"))
+            if (ImGui.MenuItem(Loc.T("common.pause_15m")))
                 this.coordinator.RestoreAllTemporary(TimeSpan.FromMinutes(15), "window");
-            if (ImGui.MenuItem("Pause 30m"))
+            if (ImGui.MenuItem(Loc.T("common.pause_30m")))
                 this.coordinator.RestoreAllTemporary(TimeSpan.FromMinutes(30), "window");
-            if (ImGui.MenuItem("Pause 60m"))
+            if (ImGui.MenuItem(Loc.T("common.pause_60m")))
                 this.coordinator.RestoreAllTemporary(TimeSpan.FromMinutes(60), "window");
             ImGui.Separator();
-            if (ImGui.MenuItem("Pause until resumed"))
+            if (ImGui.MenuItem(Loc.T("common.pause_indefinite")))
                 this.coordinator.RestoreAllTemporary(null, "window");
             ImGui.EndPopup();
         }
-
-        _ = now;
     }
 }

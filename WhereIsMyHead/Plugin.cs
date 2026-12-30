@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
+using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.Command;
 using Dalamud.Interface.ImGuiNotification;
 using Dalamud.Interface.Windowing;
@@ -10,7 +11,9 @@ using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using WhereIsMyHead.Gpu;
 using WhereIsMyHead.Hooking;
+using WhereIsMyHead.Localization;
 using WhereIsMyHead.Runtime;
+using WhereIsMyHead.Telemetry;
 using WhereIsMyHead.Ui;
 
 namespace WhereIsMyHead;
@@ -19,8 +22,8 @@ public sealed class Plugin : IDalamudPlugin
 {
     private const string CommandName = "/wimh";
     private const string ChatTag = "WIMH";
-    private const string DutyPopAlertText = "Duty ready — rendering restored for 60s";
     private static readonly TimeSpan DrawErrorLogInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan ChillFramesRefreshInterval = TimeSpan.FromSeconds(10);
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static IPluginLog Log { get; set; } = null!;
@@ -45,8 +48,13 @@ public sealed class Plugin : IDalamudPlugin
     private readonly PluginLogBuffer logBuffer;
     private readonly RenderHookController renderHooks;
     private readonly RenderPolicyCoordinator coordinator;
+    private readonly ContextCollector contextCollector;
     private readonly Game2DConfirmationState confirmationState;
     private readonly GpuTelemetryService telemetry;
+    private readonly GpuEngineMonitor gpuEngineMonitor;
+    private readonly TelemetryCoordinator telemetryCoordinator;
+    private readonly EffectMeasurer effectMeasurer;
+    private readonly EcoFpsLimiter ecoFpsLimiter;
     private readonly DtrVramEntry dtr;
     private readonly HotkeyController hotkeys;
     private readonly WindowSystem windowSystem;
@@ -56,6 +64,13 @@ public sealed class Plugin : IDalamudPlugin
     private readonly Game2DConfirmationWindow confirmationWindow;
     private readonly LoginLifecycleController loginLifecycle;
     private readonly Stopwatch timerCheckWatch = Stopwatch.StartNew();
+    private readonly Action coordinatorStateHandler;
+
+    private EffectMeasureTickOutput? lastEffectTick;
+    private RenderPolicy? lastEffectRequestedPolicy;
+    private ManualOverrideSnapshot? preMeasureManual;
+    private DateTime lastChillFramesCheckUtc = DateTime.MinValue;
+    private bool chillFramesLoaded;
     private DateTime lastDrawErrorLogUtc = DateTime.MinValue;
     private volatile bool disposed;
 
@@ -78,6 +93,8 @@ public sealed class Plugin : IDalamudPlugin
             GameConfig,
             PartyList);
 
+        Loc.Apply(PluginInterface.UiLanguage);
+
         var uiBuilder = PluginInterface.UiBuilder;
         // GPose에서도 렌더링 토글 창을 조작할 수 있도록 자동 숨김을 해제한다.
         uiBuilder.DisableGposeUiHide = true;
@@ -90,31 +107,64 @@ public sealed class Plugin : IDalamudPlugin
         this.renderHooks = new RenderHookController(this.logBuffer);
 
         this.coordinator = new RenderPolicyCoordinator(this.configuration, this.renderHooks, this.logBuffer);
+        this.contextCollector = new ContextCollector(
+            ClientState,
+            Condition,
+            PlayerState,
+            DutyState,
+            this.coordinator,
+            this.configuration);
         this.confirmationState = new Game2DConfirmationState();
+
         this.telemetry = new GpuTelemetryService(this.lifetimeCts.Token, this.logBuffer);
-        this.hotkeys = new HotkeyController(this.configuration, KeyState, this.coordinator, this.logBuffer);
+        this.gpuEngineMonitor = new GpuEngineMonitor(this.lifetimeCts.Token, activity: this.logBuffer);
+        this.telemetryCoordinator = new TelemetryCoordinator(this.telemetry, this.gpuEngineMonitor);
+        this.effectMeasurer = new EffectMeasurer();
+        this.ecoFpsLimiter = new EcoFpsLimiter();
 
         this.windowSystem = new WindowSystem("WhereIsMyHead");
         this.managementWindow = null!;
+        this.mainWindow = null!;
+        this.hotkeys = new HotkeyController(
+            this.configuration,
+            KeyState,
+            this.coordinator,
+            this.logBuffer,
+            () => this.mainWindow.Toggle(),
+            this.ApplyGame2DOffWithConfirm);
         this.mainWindow = new MainWindow(
             this.configuration,
             this.renderHooks,
             this.coordinator,
             this.hotkeys,
             this.telemetry,
+            this.telemetryCoordinator,
             this.logBuffer,
             tab => this.managementWindow.OpenSettings(tab),
             tab => this.managementWindow.OpenDiagnostics(tab),
             this.ApplyGame2DOffWithConfirm);
-        this.dtr = new DtrVramEntry(this.telemetry, this.coordinator, this.configuration, this.mainWindow.Toggle);
+        this.dtr = new DtrVramEntry(
+            this.telemetry,
+            this.telemetryCoordinator,
+            this.coordinator,
+            this.configuration,
+            this.mainWindow.Toggle,
+            () => this.hotkeys.ToggleSaving("dtr"));
         this.managementWindow = new ManagementWindow(
             this.configuration,
             this.renderHooks,
             this.coordinator,
+            this.contextCollector,
             this.hotkeys,
             this.telemetry,
+            this.telemetryCoordinator,
+            this.effectMeasurer,
             this.dtr,
-            this.logBuffer);
+            this.logBuffer,
+            this.StartEffectMeasurement,
+            this.CancelEffectMeasurement,
+            () => this.lastEffectTick,
+            () => GameFpsAdvisor.ReadFromGameConfig(GameConfig, PluginInterface.InstalledPlugins));
 
         this.windowSystem.AddWindow(this.mainWindow);
         this.windowSystem.AddWindow(this.managementWindow);
@@ -139,6 +189,9 @@ public sealed class Plugin : IDalamudPlugin
             this.logBuffer.Push,
             this.coordinator);
 
+        this.coordinatorStateHandler = this.OnCoordinatorStateChanged;
+        this.coordinator.StateChanged += this.coordinatorStateHandler;
+
         Commands.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
             HelpMessage = UiText.CommandHelp,
@@ -146,11 +199,13 @@ public sealed class Plugin : IDalamudPlugin
 
         Framework.Update += this.OnFrameworkUpdate;
         ClientState.CfPop += this.OnCfPop;
+        PluginInterface.LanguageChanged += this.OnLanguageChanged;
         uiBuilder.OpenConfigUi += this.OpenConfigUi;
         uiBuilder.OpenMainUi += this.mainWindow.Open;
         uiBuilder.Draw += this.DrawUi;
         uiBuilder.HideUi += this.hotkeys.ResetInput;
 
+        this.gpuEngineMonitor.Start();
         this.logBuffer.Push("Plugin loaded.");
         _ = this.InitializeAsync();
     }
@@ -166,15 +221,20 @@ public sealed class Plugin : IDalamudPlugin
         Commands.RemoveHandler(CommandName);
         Framework.Update -= this.OnFrameworkUpdate;
         ClientState.CfPop -= this.OnCfPop;
+        PluginInterface.LanguageChanged -= this.OnLanguageChanged;
         PluginServices.UiBuilder.OpenConfigUi -= this.OpenConfigUi;
         PluginServices.UiBuilder.OpenMainUi -= this.mainWindow.Open;
         PluginServices.UiBuilder.Draw -= this.DrawUi;
         PluginServices.UiBuilder.HideUi -= this.hotkeys.ResetInput;
+        this.coordinator.StateChanged -= this.coordinatorStateHandler;
 
         this.windowSystem.RemoveAllWindows();
+        this.contextCollector.Dispose();
         this.loginLifecycle.Dispose();
         this.dtr.Dispose();
         this.coordinator.Dispose();
+        this.telemetryCoordinator.Dispose();
+        this.gpuEngineMonitor.Dispose();
         this.telemetry.Dispose();
         this.renderHooks.SetPolicy(RenderPolicy.AllEnabled);
         this.renderHooks.Dispose();
@@ -186,15 +246,33 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OpenConfigUi() => this.managementWindow.OpenSettings(SettingsTab.General);
 
+    private void OnLanguageChanged(string language)
+    {
+        Loc.Apply(language);
+        this.dtr.RefreshLanguage();
+    }
+
+    private void OnCoordinatorStateChanged()
+    {
+        if (this.disposed)
+            return;
+
+        this.telemetryCoordinator.SetSavingStartedUtc(this.coordinator.SavingStartedUtc);
+    }
+
     private void OnFrameworkUpdate(IFramework framework)
     {
-        _ = framework;
         if (!this.IsAlive)
             return;
 
         var now = DateTime.UtcNow;
+        this.telemetryCoordinator.OnFrameworkUpdate(framework.UpdateDelta, now);
+        this.contextCollector.SampleIfDue(now);
         this.hotkeys.Update();
         this.confirmationWindow.Tick(now);
+
+        if (this.effectMeasurer.IsRunning)
+            this.TickEffectMeasurer(now);
 
         if (this.timerCheckWatch.Elapsed >= TimeSpan.FromSeconds(1))
         {
@@ -209,6 +287,123 @@ public sealed class Plugin : IDalamudPlugin
         var uiBuilder = PluginServices.UiBuilder;
         uiBuilder.DisableCutsceneUiHide = disableHide;
         uiBuilder.DisableUserUiHide = disableHide;
+
+        if (this.configuration.EcoFpsLimitEnabled)
+        {
+            if (now - this.lastChillFramesCheckUtc >= ChillFramesRefreshInterval)
+            {
+                this.lastChillFramesCheckUtc = now;
+                this.chillFramesLoaded = GameFpsAdvisor.IsChillFramesLoaded(PluginInterface.InstalledPlugins);
+            }
+
+            var ctx = this.contextCollector.LastSnapshot;
+            this.ecoFpsLimiter.ApplyIfNeeded(
+                limiterEnabled: true,
+                isAnySuppressed: decision.IsAnySuppressed,
+                inCombat: ctx.IsInCombat,
+                inDuty: ctx.IsInDuty,
+                isBetweenAreas: ctx.IsBetweenAreas,
+                chillFramesLoaded: this.chillFramesLoaded,
+                targetFps: this.configuration.EcoFpsLimit,
+                allowWithChillFrames: false);
+        }
+    }
+
+    private void StartEffectMeasurement()
+    {
+        var now = DateTime.UtcNow;
+        var previous = this.coordinator.CurrentDecision.EffectivePolicy;
+        this.preMeasureManual = this.coordinator.GetManualOverrideSnapshot();
+        var output = this.effectMeasurer.Start(previous, now);
+        this.lastEffectTick = output;
+        this.lastEffectRequestedPolicy = null;
+        if (output.RequestedPolicy is { } requested)
+            this.ApplyMeasurementPolicy(requested);
+        this.logBuffer.Push("[GPU] Started effect measurement (10s ON / 5s settle / 10s OFF).");
+    }
+
+    private void CancelEffectMeasurement()
+    {
+        var now = DateTime.UtcNow;
+        var output = this.effectMeasurer.Cancel("Cancelled by user.", now);
+        this.lastEffectTick = output;
+        this.RestorePreMeasurementOverrides(now);
+        this.lastEffectRequestedPolicy = null;
+        this.logBuffer.Push("[GPU] Effect measurement cancelled; previous overrides restored.");
+    }
+
+    private void TickEffectMeasurer(DateTime now)
+    {
+        var snap = this.telemetryCoordinator.Snapshot;
+        var ctx = this.coordinator.CurrentContext;
+        var dutyPopActive = ctx.DutyPopUtc is { } pop && now - pop < PolicyResolver.DutyPopSafetyWindow;
+
+        var output = this.effectMeasurer.Tick(
+            now,
+            snap.GpuAvailable ? snap.GpuPercent : null,
+            snap.FpsAvailable ? snap.Fps : 0.0,
+            snap.VramAvailable ? snap.VramMb : null,
+            ClientState.IsLoggedIn,
+            Condition[ConditionFlag.InCombat],
+            dutyPopActive);
+
+        this.lastEffectTick = output;
+        if (output.Phase is EffectMeasurePhase.Completed or EffectMeasurePhase.Cancelled)
+        {
+            this.RestorePreMeasurementOverrides(now);
+            this.lastEffectRequestedPolicy = null;
+            this.logBuffer.Push(output.Phase == EffectMeasurePhase.Completed
+                ? "[GPU] Effect measurement completed; previous overrides restored."
+                : $"[GPU] {output.StatusText}");
+            return;
+        }
+
+        if (output.RequestedPolicy is { } requested)
+            this.ApplyMeasurementPolicy(requested);
+    }
+
+    private void RestorePreMeasurementOverrides(DateTime now)
+    {
+        var captured = this.preMeasureManual;
+        this.preMeasureManual = null;
+        if (captured is not { } saved || !ClientState.IsLoggedIn)
+            return;
+
+        foreach (var area in new[] { RenderArea.Game2DUi, RenderArea.WorldSpaceUi, RenderArea.World3D })
+        {
+            if (saved.Get(area) is { } value)
+                this.coordinator.SetManualArea(area, value, "measure");
+            else
+                this.coordinator.ClearManualOverride(area, "measure");
+        }
+
+        if (saved.IsTemporarilyRestored)
+        {
+            if (saved.RestoreExpiresUtc is { } expires)
+            {
+                if (expires > now)
+                    this.coordinator.RestoreAllTemporary(expires - now, "measure");
+            }
+            else
+            {
+                this.coordinator.RestoreAllTemporary(null, "measure");
+            }
+        }
+    }
+
+    private void ApplyMeasurementPolicy(RenderPolicy policy)
+    {
+        if (this.lastEffectRequestedPolicy == policy)
+            return;
+
+        this.lastEffectRequestedPolicy = policy;
+        var current = this.coordinator.CurrentDecision.EffectivePolicy;
+        if (current.Game2DUiEnabled != policy.Game2DUiEnabled)
+            this.coordinator.SetManualArea(RenderArea.Game2DUi, policy.Game2DUiEnabled, "measure");
+        if (current.WorldSpaceUiEnabled != policy.WorldSpaceUiEnabled)
+            this.coordinator.SetManualArea(RenderArea.WorldSpaceUi, policy.WorldSpaceUiEnabled, "measure");
+        if (current.World3DEnabled != policy.World3DEnabled)
+            this.coordinator.SetManualArea(RenderArea.World3D, policy.World3DEnabled, "measure");
     }
 
     private void OnCfPop(Lumina.Excel.Sheets.ContentFinderCondition duty)
@@ -217,15 +412,16 @@ public sealed class Plugin : IDalamudPlugin
         if (!this.IsAlive)
             return;
 
+        var alertText = Loc.T("recovery.duty_pop_alert");
         this.coordinator.NotifyDutyPop(DateTime.UtcNow);
-        this.recoveryBar.ShowAlert(DutyPopAlertText, PolicyResolver.DutyPopSafetyWindow);
+        this.recoveryBar.ShowAlert(alertText, PolicyResolver.DutyPopSafetyWindow);
 
         try
         {
             NotificationManager.AddNotification(new Notification
             {
                 Title = "Where Is My Head",
-                Content = DutyPopAlertText + ".",
+                Content = alertText,
                 Type = NotificationType.Warning,
                 InitialDuration = TimeSpan.FromSeconds(10),
                 RespectUiHidden = false,
@@ -308,6 +504,7 @@ public sealed class Plugin : IDalamudPlugin
                     return;
 
                 this.loginLifecycle.Start();
+                this.contextCollector.Start();
                 this.logBuffer.Push("Runtime lifecycle started.");
             }).ConfigureAwait(false);
         }

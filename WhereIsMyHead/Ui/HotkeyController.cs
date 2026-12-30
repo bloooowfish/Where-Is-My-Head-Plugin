@@ -7,42 +7,58 @@ using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.System.Framework;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Component.GUI;
+using WhereIsMyHead.Localization;
 using WhereIsMyHead.Runtime;
 
 namespace WhereIsMyHead.Ui;
 
 internal sealed class HotkeyController
 {
-    private static readonly HotkeyAction[] Actions = Enum.GetValues<HotkeyAction>();
+    public static readonly HotkeyAction[] Actions = Enum.GetValues<HotkeyAction>();
 
     private readonly Configuration configuration;
     private readonly IKeyState keyState;
     private readonly RenderPolicyCoordinator coordinator;
     private readonly PluginLogBuffer log;
+    private readonly Action toggleWindow;
+    private readonly Action<Action> applyGame2DOffWithConfirm;
     private readonly HashSet<VirtualKey> keysHeldAtCaptureStart = [];
     // 시작 직후 이미 눌려 있던 키로 오작동하지 않게 눌린 상태로 시작한다.
     private readonly bool[] wasDown = Enumerable.Repeat(true, Actions.Length).ToArray();
     private VirtualKey[]? recordableKeys;
     private bool recordingDrawn;
+    private RenderPreset lastSavingPreset = RenderPreset.Eco3D;
 
     public HotkeyController(
         Configuration configuration,
         IKeyState keyState,
         RenderPolicyCoordinator coordinator,
-        PluginLogBuffer log)
+        PluginLogBuffer log,
+        Action toggleWindow,
+        Action<Action> applyGame2DOffWithConfirm)
     {
         this.configuration = configuration;
         this.keyState = keyState;
         this.coordinator = coordinator;
         this.log = log;
+        this.toggleWindow = toggleWindow;
+        this.applyGame2DOffWithConfirm = applyGame2DOffWithConfirm;
+
+        var savedPreset = configuration.ToRenderPolicy().MatchPreset();
+        if (savedPreset is RenderPreset.Eco3D or RenderPreset.UiOnly or RenderPreset.Blackout)
+            this.lastSavingPreset = savedPreset;
     }
 
     public HotkeyAction? Recording { get; private set; }
 
     public static string Label(HotkeyAction action) => action switch
     {
-        HotkeyAction.ToggleWorld3D => "3D world toggle",
-        HotkeyAction.RestoreAll => "Restore all",
+        HotkeyAction.ToggleWorld3D => Loc.T("shortcuts.toggle_3d"),
+        HotkeyAction.ToggleSaving => Loc.T("shortcuts.toggle_saving"),
+        HotkeyAction.CyclePreset => Loc.T("shortcuts.cycle_preset"),
+        HotkeyAction.ToggleGame2DUi => Loc.T("shortcuts.toggle_2d"),
+        HotkeyAction.RestoreAll => Loc.T("shortcuts.restore_all"),
+        HotkeyAction.ToggleWindow => Loc.T("shortcuts.toggle_window"),
         _ => action.ToString(),
     };
 
@@ -71,7 +87,34 @@ internal sealed class HotkeyController
         };
     }
 
+    public IReadOnlyList<HotkeyConflict> GetConflicts()
+    {
+        var map = new Dictionary<HotkeyAction, HotkeyBinding>(Actions.Length);
+        foreach (var action in Actions)
+            map[action] = this.Get(action);
+        return HotkeyBinding.FindConflicts(map);
+    }
+
     public string Describe(HotkeyAction action) => this.Get(action).Format(key => key.GetFancyName());
+
+    public void ToggleSaving(string source)
+    {
+        var decision = this.coordinator.CurrentDecision;
+        if (decision.IsAnySuppressed)
+        {
+            var currentPreset = decision.EffectivePolicy.MatchPreset();
+            if (currentPreset is RenderPreset.Eco3D or RenderPreset.UiOnly or RenderPreset.Blackout)
+                this.lastSavingPreset = currentPreset;
+            this.coordinator.RestoreAllTemporary(source: source);
+            return;
+        }
+
+        var target = this.lastSavingPreset;
+        if (target == RenderPreset.Blackout && decision.Game2DUi.Enabled)
+            this.applyGame2DOffWithConfirm(() => this.coordinator.SetPreset(RenderPreset.Blackout, source));
+        else
+            this.coordinator.SetPreset(target, source);
+    }
 
     public void CancelRecording() => this.Recording = null;
 
@@ -113,20 +156,20 @@ internal sealed class HotkeyController
         {
             this.recordingDrawn = true;
             ImGui.AlignTextToFramePadding();
-            ImGui.TextUnformatted("Press a key or Ctrl/Alt/Shift combination (Esc to cancel)");
+            ImGui.TextUnformatted(Loc.T("common.press_key_prompt"));
             this.PollRecording(action);
             return;
         }
 
         var binding = this.Get(action);
-        var label = binding.IsSet ? $"Hotkey: {this.Describe(action)}" : "Set Hotkey";
+        var label = binding.IsSet ? $"{this.Describe(action)}" : Loc.T("common.set_hotkey");
         if (ImGui.Button($"{label}###Hotkey{action}"))
             this.StartRecording(action);
 
         if (binding.IsSet)
         {
             ImGui.SameLine();
-            if (ImGui.Button($"Clear###HotkeyClear{action}"))
+            if (ImGui.Button($"{Loc.T("common.clear")}###HotkeyClear{action}"))
                 this.Save(action, HotkeyBinding.None);
         }
     }
@@ -198,8 +241,8 @@ internal sealed class HotkeyController
         this.configuration.Save();
         this.wasDown[(int)action] = true;
         this.log.Push(binding.IsSet
-            ? $"{Label(action)} hotkey set to {this.Describe(action)}."
-            : $"{Label(action)} hotkey cleared.");
+            ? $"{action} hotkey set to {this.Describe(action)}."
+            : $"{action} hotkey cleared.");
     }
 
     // 게임이 공용 키와 좌/우 키 중 어느 쪽만 갱신해도 놓치지 않게 모두 확인한다.
@@ -224,8 +267,9 @@ internal sealed class HotkeyController
             return false;
 
         // Game 2D UI가 꺼져 있으면 채팅 입력창이 보이지 않아 포커스를 풀 수 없으므로,
-        // 전부 복구 단축키만은 게임 텍스트 입력 상태와 관계없이 동작한다.
-        if (action == HotkeyAction.RestoreAll && !this.coordinator.CurrentDecision.Game2DUi.Enabled)
+        // 복구/2D UI/창 토글 단축키는 숨겨진 텍스트 입력 상태와 관계없이 동작한다.
+        if (!this.coordinator.CurrentDecision.Game2DUi.Enabled &&
+            action is HotkeyAction.RestoreAll or HotkeyAction.ToggleGame2DUi or HotkeyAction.ToggleWindow)
             return true;
 
         var atkModule = RaptureAtkModule.Instance();
@@ -241,8 +285,32 @@ internal sealed class HotkeyController
             case HotkeyAction.ToggleWorld3D:
                 this.coordinator.ToggleManualArea(RenderArea.World3D, "hotkey");
                 break;
+            case HotkeyAction.ToggleSaving:
+                this.ToggleSaving("hotkey");
+                break;
+            case HotkeyAction.CyclePreset:
+            {
+                var current = this.coordinator.CurrentDecision.EffectivePolicy.MatchPreset();
+                var next = HotkeyBinding.NextCycledPreset(current);
+                if (next is RenderPreset.Eco3D or RenderPreset.UiOnly)
+                    this.lastSavingPreset = next;
+                this.coordinator.SetPreset(next, "hotkey");
+                break;
+            }
+            case HotkeyAction.ToggleGame2DUi:
+            {
+                var currentlyOn = this.coordinator.CurrentDecision.Game2DUi.Enabled;
+                if (currentlyOn)
+                    this.applyGame2DOffWithConfirm(() => this.coordinator.SetManualArea(RenderArea.Game2DUi, false, "hotkey"));
+                else
+                    this.coordinator.SetManualArea(RenderArea.Game2DUi, true, "hotkey");
+                break;
+            }
             case HotkeyAction.RestoreAll:
                 this.coordinator.RestoreAllTemporary(source: "hotkey");
+                break;
+            case HotkeyAction.ToggleWindow:
+                this.toggleWindow();
                 break;
         }
     }

@@ -139,10 +139,10 @@ internal static class PolicyResolver
         DateTime utcNow)
     {
         if (!rules.Enabled || !context.IsLoggedIn)
-            return (null, string.Empty, AutomationState.Empty, rules.Enabled ? "Logged out" : "Automation off");
+            return (null, string.Empty, AutomationState.Empty, rules.Enabled ? "logged out" : "automation off");
 
         if (rules.BatteryOnlyAuto && !context.IsOnBattery)
-            return (null, string.Empty, AutomationState.Empty, "On AC power");
+            return (null, string.Empty, AutomationState.Empty, "on AC power, no trigger active");
 
         // Update background debounce timer.
         DateTime? bgSince = null;
@@ -158,7 +158,7 @@ internal static class PolicyResolver
             if (elapsed >= TimeSpan.FromSeconds(bgDelay))
                 bgLatched = true;
             else
-                bgWaitingHint = $"Waiting: {(context.IsWindowMinimized ? "Minimized" : "Background")} ({(int)Math.Max(0, elapsed.TotalSeconds)}/{bgDelay}s)";
+                bgWaitingHint = $"Waiting: {(context.IsWindowMinimized ? "minimized" : "background")} {(int)Math.Max(0, elapsed.TotalSeconds)}s / {bgDelay}s, no restore trigger active";
         }
 
         // Update crafting debounce timer.
@@ -173,7 +173,7 @@ internal static class PolicyResolver
             if (elapsed >= TimeSpan.FromSeconds(craftDelay))
                 craftLatched = true;
             else
-                craftWaitingHint = $"Waiting: Crafting ({(int)Math.Max(0, elapsed.TotalSeconds)}/{craftDelay}s)";
+                craftWaitingHint = $"Waiting: crafting {(int)Math.Max(0, elapsed.TotalSeconds)}s / {craftDelay}s, no restore trigger active";
         }
 
         PolicyReason? rawReason = null;
@@ -218,7 +218,7 @@ internal static class PolicyResolver
             ? bgWaitingHint
             : !string.IsNullOrEmpty(craftWaitingHint)
                 ? craftWaitingHint
-                : "Watching";
+                : "watching, no restore trigger active";
         return (rawReason, rawDetail, nextState, hint);
     }
 
@@ -260,11 +260,31 @@ internal static class PolicyResolver
         if (manual.IsRestoreActive(utcNow))
             return FormatRestoreDetail(manual.RestoreExpiresUtc, utcNow);
         if (autoRestoreReason is { } restore)
-            return $"Auto-restore: {restore}";
+            return $"{FormatRestoreLabel(restore)} restore active";
         if (autoSaveReason is { } save)
-            return $"Auto-save: {save}";
-        return rules.Enabled ? hint : "Automation off";
+            return $"{FormatSaveLabel(save)} active";
+        return rules.Enabled ? hint : "automation off";
     }
+
+    private static string FormatRestoreLabel(PolicyReason reason) => reason switch
+    {
+        PolicyReason.Combat => "combat",
+        PolicyReason.Duty => "duty",
+        PolicyReason.Cutscene => "cutscene",
+        PolicyReason.Gpose => "GPose",
+        PolicyReason.Portrait => "portrait",
+        _ => reason.ToString().ToLowerInvariant(),
+    };
+
+    private static string FormatSaveLabel(PolicyReason reason) => reason switch
+    {
+        PolicyReason.Background => "background",
+        PolicyReason.Minimized => "minimized",
+        PolicyReason.Afk => "AFK",
+        PolicyReason.Idle => "idle",
+        PolicyReason.Crafting => "crafting",
+        _ => reason.ToString().ToLowerInvariant(),
+    };
 
     private static string FormatRestoreDetail(DateTime? expiresUtc, DateTime utcNow)
     {
