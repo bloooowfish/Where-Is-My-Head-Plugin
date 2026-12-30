@@ -248,8 +248,8 @@
   "recovery.party_fmt": "파티 {0}/8",
 
   "standby.saving_elapsed": "절약 중 {0}",
-  "standby.restore_hint": "{0} 키 또는 모서리 복구 바로 복구",
-  "standby.clock_hint": "모서리 복구 바로 복구",
+  "standby.restore_hint": "{0} 키 또는 모서리 복구 바를 눌러 화면 켜기",
+  "standby.clock_hint": "화면 모서리 복구 바를 눌러 화면 켜기",
 
   "view.card_theme": "테마 및 서버 정보 바",
   "view.custom_dark_theme": "커스텀 다크 테마 사용",
