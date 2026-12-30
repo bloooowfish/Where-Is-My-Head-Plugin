@@ -110,7 +110,11 @@ internal sealed class MainWindow : Window
         if (!this.configuration.OnboardingCompleted)
             this.DrawOnboardingCard();
 
-        if (!this.savedBannerDismissed && !this.coordinator.SavedAppliedThisLogin && saved != effective)
+        if (!this.savedBannerDismissed &&
+            !this.coordinator.SavedAppliedThisLogin &&
+            saved != RenderPolicy.AllEnabled &&
+            saved != effective &&
+            !this.coordinator.GetManualOverrideSnapshot().HasAnyOverride)
             this.DrawSavedNotAppliedCard(saved);
 
         this.DrawStatusAndModeCard(decision, autoState, saved, effective, world3D, now);
@@ -205,23 +209,48 @@ internal sealed class MainWindow : Window
     private void DrawSavedNotAppliedCard(RenderPolicy saved)
     {
         var savedPresetLabel = DiagnosticPresentation.PresetLabel(saved.MatchPreset());
-        using (WimhTheme.Card("main_saved_banner", 10f, WimhTheme.Warning with { W = 0.12f }, WimhTheme.Warning with { W = 0.45f }))
+        using (WimhTheme.Card("main_saved_banner", 10f, 6f, WimhTheme.Warning with { W = 0.12f }, WimhTheme.Warning with { W = 0.45f }))
         {
-            WimhWidgets.DrawWrapped(WimhTheme.Warning, Loc.Tf("main.saved_not_applied_fmt", savedPresetLabel));
-            WimhWidgets.VerticalSpace(2f);
-
+            var message = Loc.Tf("main.saved_not_applied_fmt", savedPresetLabel);
             var applyLabel = Loc.T("common.apply_saved");
-            var applyW = MathF.Max(WimhWidgets.Px(58f), ImGui.CalcTextSize(applyLabel).X + WimhWidgets.Px(16f));
-            var closeW = WimhWidgets.Px(26f);
-            var gap = ImGui.GetStyle().ItemSpacing.X;
-            var rightX = ImGui.GetWindowContentRegionMax().X;
-            ImGui.SetCursorPosX(MathF.Max(ImGui.GetCursorPosX(), rightX - applyW - gap - closeW));
+            var rowH = ImGui.GetFrameHeight();
+            var lineH = ImGui.GetTextLineHeight();
+            var applyW = MathF.Max(WimhWidgets.Px(50f), ImGui.CalcTextSize(applyLabel).X + WimhWidgets.Px(14f));
+            var closeW = WimhWidgets.Px(22f);
+            var gap = WimhWidgets.Px(4f);
+            var rightGroupW = applyW + gap + closeW;
+            var msgW = ImGui.CalcTextSize(message).X;
+            var availW = ImGui.GetContentRegionAvail().X;
+            var rowStart = ImGui.GetCursorScreenPos();
 
-            if (WimhWidgets.SecondaryButton(applyLabel, new Vector2(applyW, 0f)))
-                this.coordinator.ApplySaved("window");
-            ImGui.SameLine();
-            if (WimhWidgets.IconButton("DismissSavedBanner", FontAwesomeIcon.Times, Loc.T("common.dismiss"), new Vector2(closeW, 0f), subtle: true))
-                this.savedBannerDismissed = true;
+            if (msgW + WimhWidgets.Px(10f) + rightGroupW <= availW)
+            {
+                ImGui.SetCursorScreenPos(new Vector2(rowStart.X, rowStart.Y + ((rowH - lineH) * 0.5f)));
+                ImGui.TextColored(WimhTheme.Warning, message);
+
+                var btnStartX = rowStart.X + availW - rightGroupW;
+                ImGui.SetCursorScreenPos(new Vector2(btnStartX, rowStart.Y));
+                if (WimhWidgets.SecondaryButton(applyLabel, new Vector2(applyW, rowH)))
+                    this.coordinator.ApplySaved("window");
+
+                ImGui.SetCursorScreenPos(new Vector2(btnStartX + applyW + gap, rowStart.Y));
+                if (WimhWidgets.IconButton("DismissSavedBanner", FontAwesomeIcon.Times, Loc.T("common.dismiss"), new Vector2(closeW, rowH), subtle: true))
+                    this.savedBannerDismissed = true;
+
+                ImGui.SetCursorScreenPos(new Vector2(rowStart.X, rowStart.Y + rowH));
+                ImGui.Dummy(new Vector2(availW, 0f));
+            }
+            else
+            {
+                WimhWidgets.DrawWrapped(WimhTheme.Warning, message);
+                var rightX = ImGui.GetWindowContentRegionMax().X;
+                ImGui.SetCursorPosX(MathF.Max(ImGui.GetCursorPosX(), rightX - rightGroupW));
+                if (WimhWidgets.SecondaryButton(applyLabel, new Vector2(applyW, rowH)))
+                    this.coordinator.ApplySaved("window");
+                ImGui.SameLine(0f, gap);
+                if (WimhWidgets.IconButton("DismissSavedBanner", FontAwesomeIcon.Times, Loc.T("common.dismiss"), new Vector2(closeW, rowH), subtle: true))
+                    this.savedBannerDismissed = true;
+            }
         }
     }
 
@@ -237,45 +266,59 @@ internal sealed class MainWindow : Window
         {
             var statusColor = WimhWidgets.OverallStatusColor(decision.Status);
             var headline = DiagnosticPresentation.LocalizedStatusHeadline(in decision, in autoState);
+            var textH = ImGui.GetTextLineHeight();
+            var saveBtnSize = WimhWidgets.Px(24f, 24f);
+            var rowH = MathF.Max(textH, saveBtnSize.Y);
+            var rowStart = ImGui.GetCursorScreenPos();
+            var rowWidth = ImGui.GetContentRegionAvail().X;
 
+            var dotY = rowStart.Y + ((rowH - textH) * 0.5f);
+            ImGui.SetCursorScreenPos(new Vector2(rowStart.X, dotY));
             WimhWidgets.StatusDot(statusColor, 4.5f);
-            ImGui.SameLine(0f, WimhWidgets.Px(6f));
+            var headlineX = ImGui.GetItemRectMax().X + WimhWidgets.Px(6f);
+
+            ImGui.SetCursorScreenPos(new Vector2(headlineX, rowStart.Y + ((rowH - textH) * 0.5f)));
             ImGui.TextColored(WimhTheme.ActiveTextStrong, headline);
-            var headlineEndX = ImGui.GetItemRectMax().X - ImGui.GetWindowPos().X;
+            var headlineEndX = ImGui.GetItemRectMax().X;
 
             var timerText = this.BuildHeaderTimer(decision, now);
             var showSave = effective != saved;
-            var saveBtnW = showSave ? WimhWidgets.Px(24f) : 0f;
             var timerW = string.IsNullOrEmpty(timerText) ? 0f : ImGui.CalcTextSize(timerText).X;
             var gap = (showSave && timerW > 0f) ? WimhWidgets.Px(6f) : 0f;
-            var rightReserve = timerW + gap + saveBtnW;
+            var rightReserve = timerW + gap + (showSave ? saveBtnSize.X : 0f);
 
             if (rightReserve > 0f)
             {
-                var rightEdge = ImGui.GetWindowContentRegionMax().X;
-                var targetX = rightEdge - rightReserve;
-                if (targetX > headlineEndX + WimhWidgets.Px(8f))
+                var rightEdge = rowStart.X + rowWidth;
+                var startX = rightEdge - rightReserve;
+                if (startX > headlineEndX + WimhWidgets.Px(8f))
                 {
-                    ImGui.SameLine();
-                    ImGui.SetCursorPosX(targetX);
+                    var curX = startX;
                     if (!string.IsNullOrEmpty(timerText))
                     {
+                        ImGui.SetCursorScreenPos(new Vector2(curX, rowStart.Y + ((rowH - textH) * 0.5f)));
                         ImGui.TextColored(WimhTheme.ActiveTextMuted, timerText);
-                        if (showSave)
-                            ImGui.SameLine(0f, WimhWidgets.Px(6f));
+                        curX += timerW + gap;
                     }
 
-                    if (showSave && WimhWidgets.IconButton(
-                            "SaveDefaultPresetBtn",
-                            FontAwesomeIcon.Save,
-                            Loc.T("preset.save_tooltip"),
-                            new Vector2(saveBtnW, ImGui.GetTextLineHeight() + WimhWidgets.Px(2f)),
-                            subtle: true))
+                    if (showSave)
                     {
-                        this.coordinator.SaveCurrentAsDefault("preset bar");
+                        ImGui.SetCursorScreenPos(new Vector2(curX, rowStart.Y + ((rowH - saveBtnSize.Y) * 0.5f)));
+                        if (WimhWidgets.IconButton(
+                                "SaveDefaultPresetBtn",
+                                FontAwesomeIcon.Save,
+                                Loc.T("preset.save_tooltip"),
+                                saveBtnSize,
+                                subtle: true))
+                        {
+                            this.coordinator.SaveCurrentAsDefault("preset bar");
+                        }
                     }
                 }
             }
+
+            ImGui.SetCursorScreenPos(new Vector2(rowStart.X, rowStart.Y + rowH));
+            ImGui.Dummy(new Vector2(rowWidth, 0f));
 
             this.DrawWarmupIfNeeded(decision, world3D, now);
 

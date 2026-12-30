@@ -153,7 +153,7 @@
   "main.onboarding_auto_3d": "Auto-save 3D only",
   "main.onboarding_stay_manual": "Keep it manual",
   "main.onboarding_configure": "Configure rules",
-  "main.saved_not_applied_fmt": "Login default ({0}) is saved.",
+  "main.saved_not_applied_fmt": "Saved ({0}) not applied",
   "main.auto_saving": "Auto-saving",
   "main.auto_configure_tooltip": "Configure automation rules",
   "main.restore_tooltip": "Turn all rendering back on.",

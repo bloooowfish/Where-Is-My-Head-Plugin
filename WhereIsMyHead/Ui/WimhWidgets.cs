@@ -341,14 +341,30 @@ internal static class WimhWidgets
             ImGui.SetTooltip(tooltip);
     }
 
+    // DrawList-centered icon button: zero FramePadding clipping at any DPI scale.
     public static bool IconButton(string id, FontAwesomeIcon icon, string tooltip, Vector2? size = null, bool subtle = false)
     {
-        if (subtle)
+        var btnSize = size ?? new Vector2(ImGui.GetFrameHeight(), ImGui.GetFrameHeight());
+        var pos = ImGui.GetCursorScreenPos();
+        var clicked = ImGui.InvisibleButton($"###{id}", btnSize);
+        var hovered = ImGui.IsItemHovered();
+        var active = ImGui.IsItemActive();
+        if (hovered)
+            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+
+        var draw = ImGui.GetWindowDrawList();
+        var rounding = Px(WimhTheme.RadiusSm);
+
+        if (!subtle)
         {
-            ImGui.PushStyleColor(ImGuiCol.Button, Vector4.Zero);
-            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, WimhTheme.ActiveSurfaceHover);
-            ImGui.PushStyleColor(ImGuiCol.ButtonActive, WimhTheme.ActiveButtonActive);
-            ImGui.PushStyleColor(ImGuiCol.Border, Vector4.Zero);
+            var bg = active ? WimhTheme.ActiveButtonActive : (hovered ? WimhTheme.ActiveButtonHover : WimhTheme.ActiveButtonBg);
+            draw.AddRectFilled(pos, pos + btnSize, WimhTheme.U32(bg), rounding);
+            draw.AddRect(pos, pos + btnSize, WimhTheme.U32(WimhTheme.ActiveBorderStrong), rounding);
+        }
+        else if (active || hovered)
+        {
+            var bg = active ? WimhTheme.ActiveButtonActive : WimhTheme.ActiveSurfaceHover;
+            draw.AddRectFilled(pos, pos + btnSize, WimhTheme.U32(bg), rounding);
         }
 
         var handle = PluginServices.UiBuilder.IconFontFixedWidthHandle;
@@ -359,23 +375,23 @@ internal static class WimhWidgets
             pushed = true;
         }
 
-        bool clicked;
         try
         {
-            var label = $"{icon.ToIconString()}###{id}";
-            clicked = size is { } s ? ImGui.Button(label, s) : ImGui.Button(label);
-            if (ImGui.IsItemHovered())
-                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            var iconStr = icon.ToIconString();
+            var iconSz = ImGui.CalcTextSize(iconStr);
+            var iconPos = new Vector2(
+                MathF.Round(pos.X + ((btnSize.X - iconSz.X) * 0.5f)),
+                MathF.Round(pos.Y + ((btnSize.Y - iconSz.Y) * 0.5f)));
+            var iconCol = hovered || active ? WimhTheme.ActiveTextStrong : WimhTheme.ActiveText;
+            draw.AddText(iconPos, WimhTheme.U32(iconCol), iconStr);
         }
         finally
         {
             if (pushed)
                 handle.Pop();
-            if (subtle)
-                ImGui.PopStyleColor(4);
         }
 
-        if (!string.IsNullOrEmpty(tooltip) && ImGui.IsItemHovered())
+        if (!string.IsNullOrEmpty(tooltip) && hovered)
             ImGui.SetTooltip(tooltip);
 
         return clicked;

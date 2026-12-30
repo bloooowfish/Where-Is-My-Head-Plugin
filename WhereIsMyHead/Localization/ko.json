@@ -153,7 +153,7 @@
   "main.onboarding_auto_3d": "3D만 자동 절약 켜기",
   "main.onboarding_stay_manual": "수동으로 쓸게요",
   "main.onboarding_configure": "규칙 직접 설정",
-  "main.saved_not_applied_fmt": "로그인 기본값({0})이 저장되어 있습니다.",
+  "main.saved_not_applied_fmt": "저장값({0}) 미적용",
   "main.auto_saving": "자동 절약",
   "main.auto_configure_tooltip": "자동화 규칙 설정",
   "main.restore_tooltip": "모든 렌더링을 다시 켭니다.",

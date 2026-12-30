@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using WhereIsMyHead.Gpu;
 
 namespace WhereIsMyHead.Telemetry;
@@ -74,8 +75,17 @@ internal sealed class TelemetryCoordinator : IDisposable
 
     public FpsTracker FpsTracker => this.fpsTracker;
 
-    public void OnFrameworkUpdate(TimeSpan updateDelta) =>
-        this.OnFrameworkUpdate(updateDelta, DateTime.UtcNow);
+    public void OnFrameworkUpdate(TimeSpan updateDelta)
+    {
+        _ = updateDelta;
+        if (this.disposed)
+            return;
+
+        // Avoid Dalamud's truncated integer-ms IFramework.UpdateDelta (e.g. 13.88ms -> 13ms inflates 72 FPS to ~77 FPS).
+        var utcNow = DateTime.UtcNow;
+        var fpsUpdated = this.fpsTracker.RecordFrameTimestamp(Stopwatch.GetTimestamp(), Stopwatch.Frequency, utcNow);
+        this.PublishIfDue(fpsUpdated, utcNow);
+    }
 
     public void OnFrameworkUpdate(TimeSpan updateDelta, DateTime utcNow)
     {
@@ -83,7 +93,11 @@ internal sealed class TelemetryCoordinator : IDisposable
             return;
 
         var fpsUpdated = this.fpsTracker.RecordFrame(updateDelta, utcNow);
+        this.PublishIfDue(fpsUpdated, utcNow);
+    }
 
+    private void PublishIfDue(bool fpsUpdated, DateTime utcNow)
+    {
         bool shouldPublish;
         lock (this.gate)
         {

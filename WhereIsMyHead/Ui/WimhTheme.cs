@@ -241,7 +241,15 @@ internal static class WimhTheme
         float padding = 12f,
         Vector4? bgOverride = null,
         Vector4? borderOverride = null) =>
-        new(id, Px(padding), bgOverride ?? ActiveSurface, borderOverride ?? ActiveBorder);
+        new(id, new Vector2(Px(padding)), bgOverride ?? ActiveSurface, borderOverride ?? ActiveBorder);
+
+    public static CardScope Card(
+        string id,
+        float paddingX,
+        float paddingY,
+        Vector4? bgOverride = null,
+        Vector4? borderOverride = null) =>
+        new(id, Px(paddingX, paddingY), bgOverride ?? ActiveSurface, borderOverride ?? ActiveBorder);
 
     public static Vector4 Hex(uint rgb, float a = 1f) => new(
         ((rgb >> 16) & 0xFF) / 255f,
@@ -252,7 +260,7 @@ internal static class WimhTheme
     internal sealed class CardScope : IDisposable
     {
         private readonly uint key;
-        private readonly float pad;
+        private readonly Vector2 pad;
         private readonly bool drawn;
         private readonly Vector4 bg;
         private readonly Vector4 border;
@@ -260,7 +268,7 @@ internal static class WimhTheme
         private readonly float width;
         private readonly float height;
 
-        public CardScope(string id, float pad, Vector4 bg, Vector4 border)
+        public CardScope(string id, Vector2 pad, Vector4 bg, Vector4 border)
         {
             this.pad = pad;
             this.bg = bg;
@@ -268,7 +276,7 @@ internal static class WimhTheme
             var label = $"###wimhcard_{id}";
             this.key = ImGui.GetID(label);
             if (!CardHeights.TryGetValue(this.key, out this.height))
-                this.height = Px(72f);
+                this.height = (pad.Y * 2f) + ImGui.GetFrameHeight();
 
             this.min = ImGui.GetCursorScreenPos();
             this.width = MathF.Max(Px(60f), ImGui.GetContentRegionAvail().X);
@@ -277,7 +285,7 @@ internal static class WimhTheme
             ImGui.PushStyleColor(ImGuiCol.Border, Vector4.Zero);
             ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, Px(RadiusMd));
             ImGui.PushStyleVar(ImGuiStyleVar.ChildBorderSize, 0f);
-            ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(pad));
+            ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, pad);
 
             this.drawn = ImGui.BeginChild(
                 label,
@@ -294,8 +302,8 @@ internal static class WimhTheme
             if (this.drawn)
             {
                 measured = MathF.Max(
-                    (this.pad * 2f) + ImGui.GetFrameHeight(),
-                    ImGui.GetCursorPosY() - ImGui.GetStyle().ItemSpacing.Y + this.pad);
+                    (this.pad.Y * 2f) + ImGui.GetFrameHeight(),
+                    ImGui.GetCursorPosY() - ImGui.GetStyle().ItemSpacing.Y + this.pad.Y);
                 CardHeights[this.key] = measured;
             }
 

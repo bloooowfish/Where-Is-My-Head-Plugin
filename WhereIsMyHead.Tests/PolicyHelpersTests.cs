@@ -178,9 +178,18 @@ public sealed class PolicyHelpersTests
     }
 
     [Fact]
+    public void Configuration_FreshDefaultsToV3AndVramOnly()
+    {
+        var fresh = new Configuration();
+        Assert.Equal(3, Configuration.CurrentVersion);
+        Assert.Equal(3, fresh.Version);
+        Assert.Equal(DtrDisplayMode.VramOnly, fresh.DtrDisplayMode);
+    }
+
+    [Fact]
     public void Configuration_MigrateIfNeeded_HandlesFreshDefaultAndCustomizedV1()
     {
-        var freshV1 = new Configuration { Version = 1 };
+        var freshV1 = new Configuration { Version = 1, ShowDtrVram = true };
         Assert.True(freshV1.MigrateIfNeeded());
         Assert.Equal(Configuration.CurrentVersion, freshV1.Version);
         Assert.False(freshV1.OnboardingCompleted);
@@ -188,7 +197,7 @@ public sealed class PolicyHelpersTests
         Assert.False(freshV1.HasConfirmedGame2DOffOnce);
         Assert.False(freshV1.Automation.Enabled);
         Assert.False(freshV1.Automation.SuppressWorldSpaceUi);
-        Assert.Equal(DtrDisplayMode.Compact, freshV1.DtrDisplayMode);
+        Assert.Equal(DtrDisplayMode.VramOnly, freshV1.DtrDisplayMode);
         Assert.Equal(30, freshV1.EcoFpsLimit);
 
         var customV1 = new Configuration
@@ -205,6 +214,7 @@ public sealed class PolicyHelpersTests
             Hotkeys = null!,
         };
         Assert.True(customV1.MigrateIfNeeded());
+        Assert.Equal(3, customV1.Version);
         Assert.True(customV1.OnboardingCompleted);
         Assert.Equal(DtrDisplayMode.Hidden, customV1.DtrDisplayMode);
         Assert.Equal(VirtualKey.F10, customV1.Hotkeys[nameof(HotkeyAction.ToggleWorld3D)].Key);
@@ -214,5 +224,25 @@ public sealed class PolicyHelpersTests
         Assert.NotNull(customV1.Automation);
         // Second call is a no-op.
         Assert.False(customV1.MigrateIfNeeded());
+    }
+
+    [Theory]
+    [InlineData("Compact", "VramOnly")]
+    [InlineData("VramOnly", "VramOnly")]
+    [InlineData("Detailed", "Detailed")]
+    [InlineData("StatusOnly", "StatusOnly")]
+    [InlineData("Hidden", "Hidden")]
+    public void Configuration_MigrateIfNeeded_V2ToV3_MigratesCompactOnly(string initialMode, string expectedMode)
+    {
+        var config = new Configuration
+        {
+            Version = 2,
+            DtrDisplayMode = Enum.Parse<DtrDisplayMode>(initialMode),
+        };
+
+        Assert.True(config.MigrateIfNeeded());
+        Assert.Equal(3, config.Version);
+        Assert.Equal(expectedMode, config.DtrDisplayMode.ToString());
+        Assert.False(config.MigrateIfNeeded());
     }
 }

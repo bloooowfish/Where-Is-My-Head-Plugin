@@ -17,7 +17,7 @@ internal sealed class SerializedHotkeyBinding
 [Serializable]
 internal sealed class Configuration : IPluginConfiguration, IRuntimeConfiguration
 {
-    public const int CurrentVersion = 2;
+    public const int CurrentVersion = 3;
 
     public int Version { get; set; } = CurrentVersion;
     public bool OpenOnLogin { get; set; }
@@ -39,7 +39,7 @@ internal sealed class Configuration : IPluginConfiguration, IRuntimeConfiguratio
     public bool ConfirmGame2DOff { get; set; } = true;
     public bool HasConfirmedGame2DOffOnce { get; set; }
     public AutomationSettings Automation { get; set; } = new();
-    public DtrDisplayMode DtrDisplayMode { get; set; } = DtrDisplayMode.Compact;
+    public DtrDisplayMode DtrDisplayMode { get; set; } = DtrDisplayMode.VramOnly;
     public bool ShowBlackoutStandby { get; set; }
     public bool AutoTrimOnMinimize { get; set; }
     public bool EnableNvmlPower { get; set; }
@@ -82,7 +82,7 @@ internal sealed class Configuration : IPluginConfiguration, IRuntimeConfiguratio
             changed = true;
         }
 
-        if (this.Version < CurrentVersion)
+        if (this.Version < 2)
         {
             var hasCustomV1 =
                 !this.Game2DUiEnabled ||
@@ -99,8 +99,7 @@ internal sealed class Configuration : IPluginConfiguration, IRuntimeConfiguratio
             if (hasCustomV1)
                 this.OnboardingCompleted = true;
 
-            if (!this.ShowDtrVram)
-                this.DtrDisplayMode = DtrDisplayMode.Hidden;
+            this.DtrDisplayMode = this.ShowDtrVram ? DtrDisplayMode.VramOnly : DtrDisplayMode.Hidden;
 
             if (this.World3DHotkey != VirtualKey.NO_KEY && !this.Hotkeys.ContainsKey(nameof(HotkeyAction.ToggleWorld3D)))
             {
@@ -119,6 +118,15 @@ internal sealed class Configuration : IPluginConfiguration, IRuntimeConfiguratio
                     Modifiers = this.RestoreAllHotkeyModifiers,
                 };
             }
+
+            this.Version = 2;
+            changed = true;
+        }
+
+        if (this.Version < CurrentVersion)
+        {
+            if (this.DtrDisplayMode == DtrDisplayMode.Compact)
+                this.DtrDisplayMode = DtrDisplayMode.VramOnly;
 
             this.Version = CurrentVersion;
             changed = true;

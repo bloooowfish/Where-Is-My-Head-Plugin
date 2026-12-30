@@ -42,7 +42,7 @@ internal sealed class DtrVramEntry : IDisposable
         this.telemetryCoordinator = telemetryCoordinator;
         this.coordinator = coordinator;
         this.displayMode = configuration.ShowDtrVram && configuration.DtrDisplayMode == DtrDisplayMode.Hidden
-            ? DtrDisplayMode.Compact
+            ? DtrDisplayMode.VramOnly
             : (configuration.ShowDtrVram ? configuration.DtrDisplayMode : DtrDisplayMode.Hidden);
         this.lastSnapshot = telemetryCoordinator.Snapshot;
         this.lastDecision = coordinator.CurrentDecision;
@@ -180,11 +180,11 @@ internal sealed class DtrVramEntry : IDisposable
         var statusLabel = DiagnosticPresentation.OverallStatusLabel(decision.Status);
         var preset = decision.EffectivePolicy.MatchPreset();
         var presetLabel = DiagnosticPresentation.PresetLabel(preset);
-        var vramShort = GpuMetricsMath.FormatVramShort(snapshot.VramAvailable, snapshot.VramMb);
-
         var text = mode switch
         {
-            DtrDisplayMode.VramOnly => $"VRAM {vramShort}",
+            DtrDisplayMode.VramOnly => snapshot.VramAvailable
+                ? $"VRAM: {snapshot.VramMb:N0} / {snapshot.VramBudgetMb:N0} MB"
+                : "VRAM: --",
             DtrDisplayMode.StatusOnly => $"WIMH: {statusLabel}",
             DtrDisplayMode.Detailed => $"WIMH [{statusLabel}] {snapshot.PrimaryText} · {snapshot.SecondaryText}",
             _ => decision.IsAnySuppressed
